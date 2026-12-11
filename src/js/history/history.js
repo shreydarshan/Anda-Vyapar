@@ -27,7 +27,7 @@ function cleanupInvalidOrders(){
 function setFilt(f){
   histFilt=f;
   histVisibleCount=20;
-  ['all','cash','udhar','paid'].forEach(x=>document.getElementById('f-'+x).classList.toggle('active',x===f));
+  ['all','cash','online','split','udhar','paid'].forEach(x=>{const el=document.getElementById('f-'+x);if(el)el.classList.toggle('active',x===f);});
   renderHist();
 }
 function clearDateFilt(){
@@ -126,7 +126,9 @@ function renderHist(){
     else dateWarnEl.style.display='none';
   }
   let fl=orders;
-  if(histFilt==='cash')fl=fl.filter(o=>!o.isUdhar&&!o.paid);
+  if(histFilt==='cash')fl=fl.filter(o=>!o.isUdhar&&getOrderPayMode(o)==='cash');
+  else if(histFilt==='online')fl=fl.filter(o=>!o.isUdhar&&getOrderPayMode(o)==='online');
+  else if(histFilt==='split')fl=fl.filter(o=>!o.isUdhar&&getOrderPayMode(o)==='split');
   else if(histFilt==='udhar')fl=fl.filter(o=>o.isUdhar&&!o.paid);
   else if(histFilt==='paid')fl=fl.filter(o=>o.paid);
   if(useDateFilter){
@@ -154,12 +156,16 @@ function renderHist(){
   // all-time total in that case.
   const tAmt=fl.reduce((s,o)=>s+safeNum(o.totalAmt),0);
   const tEggs=fl.reduce((s,o)=>s+safeNum(o.totalEggs),0);
+  const tCash=fl.reduce((s,o)=>s+getOrderPayAmounts(o).cash,0);
+  const tOnline=fl.reduce((s,o)=>s+getOrderPayAmounts(o).online,0);
   const tUdhar=fl.filter(o=>o.isUdhar&&!o.paid).reduce((s,o)=>s+safeNum(o.totalAmt),0);
   const tBD=eggBD(tEggs);
   document.getElementById('hs-o').innerHTML=formatExpandableNumber(fl.length);
   document.getElementById('hs-bx').innerHTML=formatExpandableNumber(tBD.boxes);
   document.getElementById('hs-tr').innerHTML=formatExpandableNumber(tBD.trays);
   document.getElementById('hs-pc').innerHTML=formatExpandableNumber(tBD.pieces);
+  const hsCash=document.getElementById('hs-cash'); if(hsCash) hsCash.innerHTML=formatExpandableCurrency(tCash);
+  const hsOnline=document.getElementById('hs-online'); if(hsOnline) hsOnline.innerHTML=formatExpandableCurrency(tOnline);
   document.getElementById('hs-p').innerHTML=formatExpandableCurrency(tUdhar);
   document.getElementById('hs-r').innerHTML=formatExpandableCurrency(tAmt);
   // Make an active date range visually obvious on the section itself,
@@ -176,7 +182,7 @@ function renderHist(){
     :pageItems.map(o=>{
       const bd=o.boxes!==undefined?o:eggBD(o.totalEggs);
       const sum=o.items.map(it=>it.qty+' '+tName(it.type)).join(', ');
-      const sb=o.isUdhar&&!o.paid?`<span class="badge budhar">${lang==='hi'?'उधार':'Udhar'}</span>`:o.paid?`<span class="badge bpaid">${lang==='hi'?'भुगतान':'Paid'}</span>`:`<span class="badge" style="background:var(--s2);color:var(--t2)">${lang==='hi'?'नकद':'Cash'}</span>`;
+      const sb=formatOrderPayBadge(o,false);
       const bpArr=[];if(bd.boxes)bpArr.push('<strong>'+bd.boxes+'</strong> box');if(bd.trays)bpArr.push('<strong>'+bd.trays+'</strong> tray');if(bd.pieces)bpArr.push('<strong>'+bd.pieces+'</strong> pcs');
       const hasHist=Array.isArray(o.editHistory)&&o.editHistory.length;
       const editedBadge=hasHist?` <span class="badge" style="background:var(--s2);color:var(--t2);cursor:pointer" title="${lang==='hi'?'बदलाव देखने के लिए क्लिक करें':'Click to view changes'}" onclick="toggleOrderHistory(${o.id})">✎ ${lang==='hi'?'संपादित':'Edited'}</span>`:'';

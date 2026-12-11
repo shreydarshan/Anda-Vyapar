@@ -45,8 +45,12 @@ function restoreSettings() {
   if (typeof PrinterSettings !== 'undefined') PrinterSettings.restore();
 }
 
-// ── UDHAR TOGGLE (billing form) ──────────────────────────
+// ── UDHAR / PAYMENT MODE TOGGLE (billing form) ──────────
 function onUdharChg() {
-  const isU = document.getElementById('order-udhar').value === 'yes';
+  const mode = document.getElementById('order-udhar').value;
+  const isU = mode === 'yes';
   document.getElementById('cname-hint').textContent = isU ? (lang === 'hi' ? ' *अनिवार्य' : ' *required') : (lang === 'hi' ? ' (वैकल्पिक)' : ' (optional)');
+  const splitRow = document.getElementById('split-pay-row');
+  if (splitRow) splitRow.style.display = mode === 'split' ? 'block' : 'none';
+  if (mode === 'split' && typeof updateSplitPayStatus === 'function') updateSplitPayStatus();
 }

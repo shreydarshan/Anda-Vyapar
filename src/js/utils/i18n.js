@@ -10,6 +10,8 @@ function applyLang() {
   document.getElementById('cname-hint').textContent = h ? '(वैकल्पिक)' : '(optional)';
   document.getElementById('f-all').textContent = h ? 'सभी' : 'All';
   document.getElementById('f-cash').textContent = h ? 'नकद' : 'Cash';
+  const fOnline = document.getElementById('f-online'); if (fOnline) fOnline.textContent = h ? 'ऑनलाइन' : 'Online';
+  const fSplit = document.getElementById('f-split'); if (fSplit) fSplit.textContent = h ? 'नकद + ऑनलाइन' : 'Cash + Online';
   document.getElementById('f-udhar').textContent = h ? 'उधार' : 'Udhar';
   document.getElementById('f-paid').textContent = h ? 'भुगतान' : 'Paid';
   document.getElementById('clr-date').textContent = h ? 'साफ' : 'Clear';
@@ -22,7 +24,19 @@ function applyLang() {
   it.options[1].text = h ? 'ट्रे — 30 अंडे' : 'Tray — 30 eggs';
   it.options[2].text = h ? 'बॉक्स — 7 ट्रे / 210 अंडे' : 'Box — 7 trays / 210 eggs';
   const ou = document.getElementById('order-udhar');
-  ou.options[0].text = h ? 'नकद' : 'Cash'; ou.options[1].text = h ? 'उधार' : 'Udhar';
+  if (ou && ou.options.length >= 4) {
+    ou.options[0].text = h ? 'नकद' : 'Cash';
+    ou.options[1].text = h ? 'ऑनलाइन' : 'Online';
+    ou.options[2].text = h ? 'नकद + ऑनलाइन' : 'Cash + Online';
+    ou.options[3].text = h ? 'उधार' : 'Udhar';
+  }
+  const eou = document.getElementById('edord-udhar');
+  if (eou && eou.options.length >= 4) {
+    eou.options[0].text = h ? 'नकद' : 'Cash';
+    eou.options[1].text = h ? 'ऑनलाइन' : 'Online';
+    eou.options[2].text = h ? 'नकद + ऑनलाइन' : 'Cash + Online';
+    eou.options[3].text = h ? 'उधार' : 'Udhar';
+  }
 }
 function toggleLang() {
   lang = lang === 'en' ? 'hi' : 'en';
@@ -42,6 +56,7 @@ function toggleLang() {
   if (typeof renderUdhar === 'function') renderUdhar();
   if (typeof renderStock === 'function') renderStock();
   if (typeof updateAccountUI === 'function') updateAccountUI();
+  if (typeof onUdharChg === 'function') onUdharChg();
   svSync();
 }
 

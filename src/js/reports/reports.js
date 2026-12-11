@@ -10,8 +10,11 @@ function renderReport(){
   const dm={};
   orders.forEach(o=>{
     const dk=o.isoDate||'Unknown';
-    if(!dm[dk])dm[dk]={orders:[],eggs:0,amt:0,paid:0,pend:0};
+    if(!dm[dk])dm[dk]={orders:[],eggs:0,amt:0,paid:0,cash:0,online:0,settled:0,pend:0};
     dm[dk].orders.push(o);dm[dk].eggs+=safeNum(o.totalEggs);dm[dk].amt+=safeNum(o.totalAmt);
+    const pa=getOrderPayAmounts(o);
+    dm[dk].cash+=pa.cash; dm[dk].online+=pa.online;
+    if(o.isUdhar&&o.paid) dm[dk].settled+=safeNum(o.totalAmt);
     if(o.paid)dm[dk].paid+=safeNum(o.totalAmt);else dm[dk].pend+=safeNum(o.totalAmt);
   });
   const days=Object.keys(dm).sort((a,b)=>b.localeCompare(a));
@@ -36,7 +39,7 @@ function renderReport(){
     const orows=d.orders.map(o=>{
       const ob=o.boxes!==undefined?o:eggBD(o.totalEggs);
       const obP=[];if(ob.boxes)obP.push(ob.boxes+'bx');if(ob.trays)obP.push(ob.trays+'tr');if(ob.pieces)obP.push(ob.pieces+'pc');
-      const typeBadge=o.isUdhar&&!o.paid?`<span style="background:var(--pbg);color:var(--pur);padding:1px 6px;border-radius:10px;font-size:10px;font-weight:700">${lang==='hi'?'उधार':'Udhar'}</span>`:o.paid?`<span style="background:var(--gbg);color:var(--grn);padding:1px 6px;border-radius:10px;font-size:10px;font-weight:700">${lang==='hi'?'भुगतान':'Paid'}</span>`:`<span style="background:var(--s2);color:var(--t2);padding:1px 6px;border-radius:10px;font-size:10px;font-weight:700">${lang==='hi'?'नकद':'Cash'}</span>`;
+      const typeBadge=formatOrderPayBadge(o,true);
       return`<div style="display:flex;justify-content:space-between;padding:5px 0;border-bottom:1px solid var(--bdr);font-size:12px;flex-wrap:wrap;gap:4px">
         <span style="color:var(--t2)">#${o.id} <strong>${o.cname}</strong> — ${o.items.map(it=>it.qty+' '+tName(it.type)).join(', ')} (${obP.join('+')||'0'}) ${typeBadge}</span>
         <span style="font-weight:700;color:var(--acc)">${formatIndianCurrency(o.totalAmt)}</span>
@@ -48,10 +51,11 @@ function renderReport(){
         <span style="color:var(--acc)">${formatExpandableCurrency(d.amt)} ▾</span>
       </div>
       <div class="rdb">
-        <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:7px;margin-bottom:.75rem">
-          <div style="background:var(--gbg);border-radius:7px;padding:.5rem .75rem"><div style="font-size:11px;color:var(--grn);font-weight:600">${lang==='hi'?'नकद':'Cash/Paid'}</div><div style="font-family:'Baloo 2',cursive;font-weight:800;color:var(--grn)">${formatIndianCurrency(d.paid)}</div></div>
-          <div style="background:var(--pbg);border-radius:7px;padding:.5rem .75rem"><div style="font-size:11px;color:var(--pur);font-weight:600">${lang==='hi'?'उधार':'Udhar'}</div><div style="font-family:'Baloo 2',cursive;font-weight:800;color:var(--pur)">${formatIndianCurrency(d.pend)}</div></div>
-          <div style="background:var(--tbg);border-radius:7px;padding:.5rem .75rem"><div style="font-size:11px;color:var(--tel);font-weight:600">${lang==='hi'?'बिका':'Sold'}</div><div style="font-family:'Baloo 2',cursive;font-weight:800;color:var(--tel);font-size:12px">${bpArr.join('+').replace(/<[^>]+>/g,'')||'0'}</div></div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(100px,1fr));gap:7px;margin-bottom:.75rem">
+          <div style="background:var(--gbg);border-radius:7px;padding:.5rem .75rem"><div style="font-size:11px;color:var(--grn);font-weight:600">${lang==='hi'?'नकद':'Cash'}</div><div style="font-family:'Baloo 2',cursive;font-weight:800;color:var(--grn)">${formatIndianCurrency(d.cash)}</div></div>
+          <div style="background:var(--tbg);border-radius:7px;padding:.5rem .75rem"><div style="font-size:11px;color:var(--tel);font-weight:600">${lang==='hi'?'ऑनलाइन':'Online'}</div><div style="font-family:'Baloo 2',cursive;font-weight:800;color:var(--tel)">${formatIndianCurrency(d.online)}</div></div>
+          <div style="background:var(--pbg);border-radius:7px;padding:.5rem .75rem"><div style="font-size:11px;color:var(--pur);font-weight:600">${lang==='hi'?'उधार':'Udhar'}</div><div style="font-family:'Baloo 2',cursive;font-weight:800;color:var(--pur)">${formatIndianCurrency(d.pend)}</div>${d.settled>0?`<div style="font-size:10px;color:var(--grn)">${lang==='hi'?'चुकाया: ':'Settled: '}${formatIndianCurrency(d.settled)}</div>`:''}</div>
+          <div style="background:var(--s2);border-radius:7px;padding:.5rem .75rem"><div style="font-size:11px;color:var(--t2);font-weight:600">${lang==='hi'?'बिका':'Sold'}</div><div style="font-family:'Baloo 2',cursive;font-weight:800;color:var(--t1);font-size:12px">${bpArr.join('+').replace(/<[^>]+>/g,'')||'0'}</div></div>
         </div>
         ${orows}
       </div>

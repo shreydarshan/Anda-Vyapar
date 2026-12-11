@@ -105,6 +105,12 @@ function sanitizeOrder(o) {
   const totalEggs = Number.isFinite(Number(o.totalEggs)) && o.totalEggs !== null ? safeNum(o.totalEggs) : itemsEggSum;
   const totalAmt = Number.isFinite(Number(o.totalAmt)) && o.totalAmt !== null ? safeNum(o.totalAmt) : itemsAmtSum;
   const bd = eggBD(totalEggs);
+  const isUdhar = !!o.isUdhar;
+  const paymentMode = isUdhar
+    ? 'udhar'
+    : (o.paymentMode === 'online' || o.paymentMode === 'split') ? o.paymentMode : 'cash';
+  const cashAmt = paymentMode === 'cash' ? totalAmt : paymentMode === 'split' ? safeNum(o.cashAmt) : 0;
+  const onlineAmt = paymentMode === 'online' ? totalAmt : paymentMode === 'split' ? safeNum(o.onlineAmt) : 0;
   return {
     id: safeNum(o.id),
     cname: (typeof o.cname === 'string' && o.cname.trim()) ? o.cname : 'Walk-in',
@@ -115,10 +121,135 @@ function sanitizeOrder(o) {
     trays: Number.isFinite(Number(o.trays)) ? safeNum(o.trays) : bd.trays,
     pieces: Number.isFinite(Number(o.pieces)) ? safeNum(o.pieces) : bd.pieces,
     paid: !!o.paid,
-    isUdhar: !!o.isUdhar,
+    isUdhar,
+    paymentMode,
+    cashAmt,
+    onlineAmt,
     ts: (typeof o.ts === 'string' && o.ts) ? o.ts : nowStr(),
     isoDate: (typeof o.isoDate === 'string' && o.isoDate) ? o.isoDate : isoToday()
   };
+}
+
+function getOrderPayMode(o) {
+  if (!o) return 'cash';
+  if (o.isUdhar) return 'udhar';
+  if (o.paymentMode === 'online' || o.paymentMode === 'split') return o.paymentMode;
+  return 'cash';
+}
+
+function getOrderPayAmounts(o) {
+  if (!o) return { cash: 0, online: 0, udhar: 0 };
+  const total = safeNum(o.totalAmt);
+  if (o.isUdhar) return { cash: 0, online: 0, udhar: o.paid ? 0 : total };
+  const mode = getOrderPayMode(o);
+  if (mode === 'online') return { cash: 0, online: total, udhar: 0 };
+  if (mode === 'split') return { cash: safeNum(o.cashAmt), online: safeNum(o.onlineAmt), udhar: 0 };
+  return { cash: total, online: 0, udhar: 0 };
+}
+
+function formatOrderPayLabel(o) {
+  if (o.isUdhar && !o.paid) return lang === 'hi' ? 'उधार' : 'Udhar';
+  if (o.isUdhar) return lang === 'hi' ? 'भुगतान' : 'Paid';
+  const mode = getOrderPayMode(o);
+  if (mode === 'online') return lang === 'hi' ? 'ऑनलाइन' : 'Online';
+  if (mode === 'split') {
+    const pa = getOrderPayAmounts(o);
+    return (lang === 'hi' ? 'नकद ' : 'Cash ') + formatIndianCurrency(pa.cash)
+      + ' + ' + (lang === 'hi' ? 'ऑनलाइन ' : 'Online ') + formatIndianCurrency(pa.online);
+  }
+  return lang === 'hi' ? 'नकद' : 'Cash';
+}
+
+function formatOrderPayBadge(o, compact) {
+  const pad = compact ? 'padding:1px 6px;border-radius:10px;font-size:10px;font-weight:700' : '';
+  if (o.isUdhar && !o.paid) {
+    return compact
+      ? `<span style="background:var(--pbg);color:var(--pur);${pad}">${formatOrderPayLabel(o)}</span>`
+      : `<span class="badge budhar">${formatOrderPayLabel(o)}</span>`;
+  }
+  if (o.isUdhar) {
+    return compact
+      ? `<span style="background:var(--gbg);color:var(--grn);${pad}">${formatOrderPayLabel(o)}</span>`
+      : `<span class="badge bpaid">${formatOrderPayLabel(o)}</span>`;
+  }
+  const mode = getOrderPayMode(o);
+  if (mode === 'online' || mode === 'split') {
+    return `<span class="${compact ? '' : 'badge'}" style="background:var(--tbg);color:var(--tel);${pad}">${formatOrderPayLabel(o)}</span>`;
+  }
+  return `<span class="${compact ? '' : 'badge'}" style="background:var(--s2);color:var(--t2);${pad}">${formatOrderPayLabel(o)}</span>`;
+}
+
+function syncSplitPayInputs(source, total, cashId, onlineId, statusId) {
+  const cashEl = document.getElementById(cashId);
+  const onlineEl = document.getElementById(onlineId);
+  const statusEl = document.getElementById(statusId);
+  if (!cashEl || !onlineEl || !statusEl) return;
+  const tot = +(Number(total) || 0).toFixed(2);
+  if (source === 'cash' && tot > 0 && cashEl.value !== '') {
+    const cv = parseFloat(cashEl.value);
+    if (Number.isFinite(cv) && cv >= 0 && cv <= tot) {
+      onlineEl.value = +(tot - cv).toFixed(2);
+    }
+  } else if (source === 'online' && tot > 0 && onlineEl.value !== '') {
+    const ov = parseFloat(onlineEl.value);
+    if (Number.isFinite(ov) && ov >= 0 && ov <= tot) {
+      cashEl.value = +(tot - ov).toFixed(2);
+    }
+  }
+  if (!(tot > 0)) {
+    statusEl.style.color = 'var(--t2)';
+    statusEl.textContent = lang === 'hi' ? 'आइटम जोड़ें' : 'Add items to see total';
+    return;
+  }
+  const c = cashEl.value === '' ? NaN : parseFloat(cashEl.value);
+  const o = onlineEl.value === '' ? NaN : parseFloat(onlineEl.value);
+  if (!Number.isFinite(c) || !Number.isFinite(o)) {
+    statusEl.style.color = 'var(--t2)';
+    statusEl.textContent = (lang === 'hi' ? 'कुल बिल: ' : 'Bill total: ') + formatIndianCurrency(tot);
+    return;
+  }
+  const sum = +(c + o).toFixed(2);
+  const diff = +(tot - sum).toFixed(2);
+  if (c < 0 || o < 0) {
+    statusEl.style.color = 'var(--red)';
+    statusEl.textContent = lang === 'hi' ? 'राशि 0 से कम नहीं हो सकती' : 'Amounts cannot be negative';
+  } else if (Math.abs(diff) <= 0.01) {
+    statusEl.style.color = 'var(--grn)';
+    statusEl.textContent = '✓ ' + formatIndianCurrency(c) + ' + ' + formatIndianCurrency(o) + ' = ' + formatIndianCurrency(tot);
+  } else {
+    statusEl.style.color = 'var(--red)';
+    statusEl.textContent = (lang === 'hi'
+      ? `कुल ${formatIndianCurrency(sum)} / ${formatIndianCurrency(tot)} (अंतर: ${formatIndianCurrency(Math.abs(diff))})`
+      : `Sum ${formatIndianCurrency(sum)} / ${formatIndianCurrency(tot)} (diff: ${formatIndianCurrency(Math.abs(diff))})`);
+  }
+}
+
+function resolveOrderPayment(modeVal, totalAmt, cashId, onlineId) {
+  if (modeVal === 'yes') return { ok: true, isUdhar: true, paid: false, paymentMode: 'udhar', cashAmt: 0, onlineAmt: 0 };
+  if (modeVal === 'online') return { ok: true, isUdhar: false, paid: true, paymentMode: 'online', cashAmt: 0, onlineAmt: totalAmt };
+  if (modeVal === 'split') {
+    const cashEl = document.getElementById(cashId);
+    const onlineEl = document.getElementById(onlineId);
+    const c = parseFloat(cashEl ? cashEl.value : '');
+    const o = parseFloat(onlineEl ? onlineEl.value : '');
+    if (!Number.isFinite(c) || !Number.isFinite(o) || c < 0 || o < 0) {
+      return { ok: false, error: lang === 'hi' ? 'नकद और ऑनलाइन दोनों की सही राशि डालें' : 'Enter valid Cash and Online amounts' };
+    }
+    if (Math.abs((c + o) - totalAmt) > 0.01) {
+      return {
+        ok: false,
+        error: lang === 'hi'
+          ? `नकद + ऑनलाइन (${formatIndianCurrency(c + o)}) कुल बिल (${formatIndianCurrency(totalAmt)}) के बराबर होना चाहिए`
+          : `Cash + Online (${formatIndianCurrency(c + o)}) must equal bill total (${formatIndianCurrency(totalAmt)})`
+      };
+    }
+    const cashAmt = +c.toFixed(2);
+    const onlineAmt = +o.toFixed(2);
+    if (cashAmt === 0) return { ok: true, isUdhar: false, paid: true, paymentMode: 'online', cashAmt: 0, onlineAmt: totalAmt };
+    if (onlineAmt === 0) return { ok: true, isUdhar: false, paid: true, paymentMode: 'cash', cashAmt: totalAmt, onlineAmt: 0 };
+    return { ok: true, isUdhar: false, paid: true, paymentMode: 'split', cashAmt, onlineAmt };
+  }
+  return { ok: true, isUdhar: false, paid: true, paymentMode: 'cash', cashAmt: totalAmt, onlineAmt: 0 };
 }
 
 function sanitizeOrders(arr) {

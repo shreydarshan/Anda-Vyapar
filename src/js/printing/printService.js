@@ -113,9 +113,17 @@ function buildReceiptBody(o, layout) {
     <tbody>${itemRows}</tbody>
   </table>`;
 
+  const payMode = getOrderPayMode(o);
+  const pa = getOrderPayAmounts(o);
   const paymentLabel = o.isUdhar && !o.paid
     ? 'PAYMENT: UDHAR (PENDING)'
-    : o.isUdhar ? 'PAYMENT: UDHAR (SETTLED)' : 'PAYMENT: CASH (PAID)';
+    : o.isUdhar
+      ? 'PAYMENT: UDHAR (SETTLED)'
+      : payMode === 'online'
+        ? 'PAYMENT: ONLINE (PAID)'
+        : payMode === 'split'
+          ? `PAYMENT: CASH ${formatIndianCurrency(pa.cash)} + ONLINE ${formatIndianCurrency(pa.online)} (PAID)`
+          : 'PAYMENT: CASH (PAID)';
 
   return header
     + `<div class="hr"></div>`

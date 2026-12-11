@@ -57,7 +57,7 @@ const _debouncedCustHistory = debounce(() => {
       last.items.map(it => it.qty + ' ' + tName(it.type)).join(', ') + ' — ' + formatIndianCurrency(last.totalAmt);
   }
   const recent = custOrders.slice(0, 3).map(o =>
-    `<span style="color:var(--t2)">#${o.id} ${o.ts.split(',')[0]} — ${o.items.map(it => it.qty + ' ' + tName(it.type)).join(', ')} — <strong style="color:var(--acc)">${formatIndianCurrency(o.totalAmt)}</strong> <span style="color:${o.paid ? 'var(--grn)' : 'var(--red)'}">${o.isUdhar && !o.paid ? (lang === 'hi' ? 'उधार' : 'Udhar') : o.paid ? (lang === 'hi' ? 'भुगतान' : 'Paid') : (lang === 'hi' ? 'नकद' : 'Cash')}</span></span>`
+    `<span style="color:var(--t2)">#${o.id} ${o.ts.split(',')[0]} — ${o.items.map(it => it.qty + ' ' + tName(it.type)).join(', ')} — <strong style="color:var(--acc)">${formatIndianCurrency(o.totalAmt)}</strong> <span style="color:${o.paid ? 'var(--grn)' : 'var(--red)'}">${formatOrderPayLabel(o)}</span></span>`
   ).join('<br>');
   document.getElementById('chp-recent').innerHTML = recent;
   if (last && last.cphone && !document.getElementById('cphone').value) {
@@ -67,10 +67,10 @@ const _debouncedCustHistory = debounce(() => {
 
 function calcTotalWithDiscount(items) {
   const te = items.reduce((s, x) => s + x.eggs, 0);
+  const normalSum = +items.reduce((s, x) => s + x.amt, 0).toFixed(2);
   const HALF_BOX = BE / 2; // 105
   if (rates.box && te >= HALF_BOX) {
     const proportional = +((te / BE) * rates.box).toFixed(2);
-    const normalSum = +items.reduce((s, x) => s + x.amt, 0).toFixed(2);
     return {
       total: proportional, normal: normalSum, discounted: proportional, isDiscounted: true, eggs: te,
       note: lang === 'hi'
@@ -78,8 +78,43 @@ function calcTotalWithDiscount(items) {
         : `Box rate applied: ${formatIndianNumber(te)} eggs × ₹${(rates.box / BE).toFixed(3)}/egg = ${formatIndianCurrency(proportional)} (normal: ${formatIndianCurrency(normalSum)})`
     };
   }
-  const sum = +items.reduce((s, x) => s + x.amt, 0).toFixed(2);
-  return { total: sum, normal: sum, discounted: null, isDiscounted: false, eggs: te, note: '' };
+  const HALF_TRAY = TE / 2; // 15
+  if (rates.tray && te >= HALF_TRAY) {
+    const fullTrays = Math.floor(te / TE);
+    const rem = te % TE;
+    if (rem >= HALF_TRAY) {
+      const trayPlusTen = +(fullTrays * rates.tray + (rem / TE) * rates.tray + 10).toFixed(2);
+      return {
+        total: trayPlusTen, normal: normalSum, discounted: trayPlusTen, isDiscounted: true, eggs: te,
+        note: lang === 'hi'
+          ? `ट्रे दर (+₹10): ${formatIndianNumber(te)} अंडे (₹${(rates.tray / TE).toFixed(3)}/अंडा + ₹10) = ${formatIndianCurrency(trayPlusTen)} (सामान्य: ${formatIndianCurrency(normalSum)})`
+          : `Tray rate (+₹10) applied: ${formatIndianNumber(te)} eggs (₹${(rates.tray / TE).toFixed(3)}/egg + ₹10) = ${formatIndianCurrency(trayPlusTen)} (normal: ${formatIndianCurrency(normalSum)})`
+      };
+    }
+    if (rem === 0 && fullTrays > 0) {
+      const trayTotal = +(fullTrays * rates.tray).toFixed(2);
+      if (trayTotal !== normalSum) {
+        return {
+          total: trayTotal, normal: normalSum, discounted: trayTotal, isDiscounted: true, eggs: te,
+          note: lang === 'hi'
+            ? `ट्रे दर से: ${formatIndianNumber(fullTrays)} ट्रे × ${formatIndianCurrency(rates.tray)} = ${formatIndianCurrency(trayTotal)} (सामान्य: ${formatIndianCurrency(normalSum)})`
+            : `Tray rate applied: ${formatIndianNumber(fullTrays)} tray(s) × ${formatIndianCurrency(rates.tray)} = ${formatIndianCurrency(trayTotal)} (normal: ${formatIndianCurrency(normalSum)})`
+        };
+      }
+    }
+    if (rem > 0 && fullTrays > 0 && rates.piece) {
+      const mixedTotal = +(fullTrays * rates.tray + rem * rates.piece).toFixed(2);
+      if (mixedTotal !== normalSum) {
+        return {
+          total: mixedTotal, normal: normalSum, discounted: mixedTotal, isDiscounted: true, eggs: te,
+          note: lang === 'hi'
+            ? `ट्रे + पीस दर: ${formatIndianNumber(fullTrays)} ट्रे + ${formatIndianNumber(rem)} पीस = ${formatIndianCurrency(mixedTotal)} (सामान्य: ${formatIndianCurrency(normalSum)})`
+            : `Tray + piece rate: ${formatIndianNumber(fullTrays)} tray(s) + ${formatIndianNumber(rem)} piece(s) = ${formatIndianCurrency(mixedTotal)} (normal: ${formatIndianCurrency(normalSum)})`
+        };
+      }
+    }
+  }
+  return { total: normalSum, normal: normalSum, discounted: null, isDiscounted: false, eggs: te, note: '' };
 }
 
 function updatePrev() {
@@ -90,14 +125,25 @@ function updatePrev() {
   const pn0 = document.getElementById('price-note'); if (pn0) pn0.textContent = '';
   if (!q || !rates[t]) { document.getElementById('prev-amt').textContent = '₹ —'; return; }
   document.getElementById('prev-amt').innerHTML = formatExpandableCurrency(rates[t] * q);
-  if (rates.box) {
-    const newEggs = eFor(t, q) + di.reduce((s, x) => s + x.eggs, 0);
-    const HALF_BOX = BE / 2;
-    const pn = document.getElementById('price-note');
-    if (pn && newEggs >= HALF_BOX) {
+  const newEggs = eFor(t, q) + di.reduce((s, x) => s + x.eggs, 0);
+  const HALF_BOX = BE / 2;
+  const HALF_TRAY = TE / 2;
+  const pn = document.getElementById('price-note');
+  if (!pn) return;
+  if (rates.box && newEggs >= HALF_BOX) {
+    pn.textContent = lang === 'hi'
+      ? `💡 कुल ${newEggs} अंडे ≥ आधा बॉक्स → बॉक्स दर से कुल गणना होगी`
+      : `💡 Total ${newEggs} eggs ≥ half box → total will use box rate pricing`;
+  } else if (rates.tray && newEggs >= HALF_TRAY) {
+    const rem = newEggs % TE;
+    if (rem >= HALF_TRAY) {
       pn.textContent = lang === 'hi'
-        ? `💡 कुल ${newEggs} अंडे ≥ आधा बॉक्स → बॉक्स दर से कुल गणना होगी`
-        : `💡 Total ${newEggs} eggs ≥ half box → total will use box rate pricing`;
+        ? `💡 कुल ${newEggs} अंडे → ट्रे दर + ₹10 से कुल गणना होगी`
+        : `💡 Total ${newEggs} eggs → total will use tray rate + ₹10 pricing`;
+    } else if (rem === 0 && t === 'piece') {
+      pn.textContent = lang === 'hi'
+        ? `💡 कुल ${newEggs} अंडे → पूर्ण ट्रे दर से कुल गणना होगी`
+        : `💡 Total ${newEggs} eggs → total will use full tray rate pricing`;
     }
   }
 }
@@ -184,11 +230,29 @@ function renderDraft() {
   }
 
   window._draftFinalTotal = pricing.total;
+  if (document.getElementById('order-udhar').value === 'split') updateSplitPayStatus();
+}
+
+function getDraftPayTotal() {
+  if (window._draftFinalTotal !== null && window._draftFinalTotal !== undefined) return window._draftFinalTotal;
+  return di.length ? calcTotalWithDiscount(di).total : 0;
+}
+
+function onSplitPayInput(source) {
+  syncSplitPayInputs(source, getDraftPayTotal(), 'pay-cash', 'pay-online', 'split-pay-status');
+}
+
+function updateSplitPayStatus() {
+  syncSplitPayInputs(null, getDraftPayTotal(), 'pay-cash', 'pay-online', 'split-pay-status');
 }
 
 function clearDraft() {
   di = []; dc = 0;
-  ['cname', 'cphone', 'item-qty'].forEach(id => document.getElementById(id).value = '');
+  ['cname', 'cphone', 'item-qty', 'pay-cash', 'pay-online'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.value = '';
+  });
+  const sps = document.getElementById('split-pay-status'); if (sps) sps.textContent = '';
   document.getElementById('order-udhar').value = 'no'; onUdharChg();
   document.getElementById('prev-amt').textContent = '₹ —';
   document.getElementById('nr-warn').style.display = 'none';
@@ -211,7 +275,8 @@ let _placingOrder = false;
 
 function placeOrder() {
   if (_placingOrder) return; // Enter, Enter -> second press is ignored
-  const isU = document.getElementById('order-udhar').value === 'yes';
+  const paySelect = document.getElementById('order-udhar').value;
+  const isU = paySelect === 'yes';
   const cn = document.getElementById('cname').value.trim();
   if (isU && !cn) { toast(lang === 'hi' ? 'उधार के लिए नाम अनिवार्य है' : 'Customer name required for Udhar', 'te'); return; }
   if (!di.length) { toast(lang === 'hi' ? 'कम से कम एक आइटम जोड़ें' : 'Add at least one item', 'te'); return; }
@@ -251,6 +316,12 @@ function placeOrder() {
     return;
   }
 
+  const normalTotalPre = +di.reduce((s, x) => s + x.amt, 0).toFixed(2);
+  const expectedTotal = (window._draftFinalTotal !== null && window._draftFinalTotal !== undefined)
+    ? window._draftFinalTotal : normalTotalPre;
+  const payInfo = resolveOrderPayment(paySelect, expectedTotal, 'pay-cash', 'pay-online');
+  if (!payInfo.ok) { toast(payInfo.error, 'te'); return; }
+
   _placingOrder = true;
   const placeBtn = document.getElementById('place-order-btn');
   if (placeBtn) placeBtn.disabled = true;
@@ -259,9 +330,7 @@ function placeOrder() {
     try {
       counter++;
       const totalEggs = di.reduce((s, x) => s + x.eggs, 0);
-      const normalTotal = +di.reduce((s, x) => s + x.amt, 0).toFixed(2);
-      const totalAmt = (window._draftFinalTotal !== null && window._draftFinalTotal !== undefined)
-        ? window._draftFinalTotal : normalTotal;
+      const totalAmt = expectedTotal;
       window._draftFinalTotal = null;
       const bd = eggBD(totalEggs);
       const o = {
@@ -269,7 +338,9 @@ function placeOrder() {
         cphone: document.getElementById('cphone').value.trim(),
         items: JSON.parse(JSON.stringify(di)), totalEggs, totalAmt,
         boxes: bd.boxes, trays: bd.trays, pieces: bd.pieces,
-        paid: !isU, isUdhar: isU, ts: nowStr(), isoDate: isoToday()
+        paid: payInfo.paid, isUdhar: payInfo.isUdhar,
+        paymentMode: payInfo.paymentMode, cashAmt: payInfo.cashAmt, onlineAmt: payInfo.onlineAmt,
+        ts: nowStr(), isoDate: isoToday()
       };
       orders.unshift(o); // local commit — this line IS the atomic save point
       document.getElementById('order-count').textContent = orders.length;

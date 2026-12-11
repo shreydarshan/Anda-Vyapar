@@ -109,21 +109,20 @@ const BillingKeyboardFlow = (function () {
     });
 
     onEnter(payment, () => {
-      // This used to call placeOrder() directly the instant Enter was
-      // pressed here — which meant an accidental extra Enter (very
-      // easy to trigger: press Enter on an empty Qty field to signal
-      // "done adding items", then an old habitual second Enter lands
-      // here and used to fire immediately) could finalize a real bill
-      // — deduct stock, print — with no way to undo it. Landing on
-      // the actual Place Order button instead of calling placeOrder()
-      // directly adds exactly one deliberate keystroke at the one
-      // point where a mistake can't be taken back, without losing
-      // keyboard-only operation: Enter on a focused <button> still
-      // submits it natively, so the flow is still "type, Enter, Enter,
-      // Enter, Enter" — just with the last one landing on something
-      // you can see is about to commit, and where a stray keypress
-      // that lands anywhere else (Tab, Escape, a click elsewhere)
-      // safely does nothing instead of billing.
+      if (payment.value === 'split') {
+        const pc = document.getElementById('pay-cash');
+        if (pc) { pc.focus(); pc.select(); return; }
+      }
+      if (di.length) {
+        const btn = document.getElementById('place-order-btn');
+        if (btn) btn.focus(); else placeOrder();
+      } else if (qty) { qty.focus(); }
+    });
+
+    const payCash = document.getElementById('pay-cash');
+    const payOnline = document.getElementById('pay-online');
+    onEnter(payCash, () => { if (payOnline) { payOnline.focus(); payOnline.select(); } });
+    onEnter(payOnline, () => {
       if (di.length) {
         const btn = document.getElementById('place-order-btn');
         if (btn) btn.focus(); else placeOrder();

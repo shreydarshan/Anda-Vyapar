@@ -209,12 +209,28 @@
         <label class="tl" data-e="Phone (optional)" data-h="फ़ोन (वैकल्पिक)">Phone (optional)</label>
         <input type="text" id="cphone"/>
       </div>
-      <div class="f" style="min-width:90px;max-width:150px">
+      <div class="f" style="min-width:110px;max-width:165px">
         <label class="tl" data-e="Payment" data-h="भुगतान">Payment</label>
         <select id="order-udhar" onchange="onUdharChg()">
           <option value="no">Cash</option>
+          <option value="online">Online</option>
+          <option value="split">Cash + Online</option>
           <option value="yes">Udhar</option>
         </select>
+      </div>
+    </div>
+
+    <div id="split-pay-row" style="display:none;margin-bottom:.85rem;background:var(--s2);border:1px solid var(--bdr);border-radius:var(--rs);padding:.65rem .85rem">
+      <div style="display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap">
+        <div class="f" style="min-width:120px;flex:1">
+          <label class="tl" data-e="Cash Amount (₹)" data-h="नकद राशि (₹)">Cash Amount (₹)</label>
+          <input type="number" id="pay-cash" min="0" step="0.01" oninput="onSplitPayInput('cash')"/>
+        </div>
+        <div class="f" style="min-width:120px;flex:1">
+          <label class="tl" data-e="Online Amount (₹)" data-h="ऑनलाइन राशि (₹)">Online Amount (₹)</label>
+          <input type="number" id="pay-online" min="0" step="0.01" oninput="onSplitPayInput('online')"/>
+        </div>
+        <div id="split-pay-status" style="font-size:12px;font-weight:600;padding-bottom:8px;color:var(--t2)"></div>
       </div>
     </div>
 
@@ -319,6 +335,8 @@
       <div class="sc st"><div class="sl tl" data-e="Boxes Sold" data-h="बॉक्स बिके">Boxes Sold</div><div class="sv" id="hs-bx">0</div></div>
       <div class="sc st"><div class="sl tl" data-e="Trays Sold" data-h="ट्रे बेचे">Trays Sold</div><div class="sv" id="hs-tr">0</div></div>
       <div class="sc st"><div class="sl tl" data-e="Pieces Sold" data-h="पीस बेचे">Pieces Sold</div><div class="sv" id="hs-pc">0</div></div>
+      <div class="sc sg2"><div class="sl tl" data-e="Cash" data-h="नकद">Cash</div><div class="sv" id="hs-cash">₹0</div></div>
+      <div class="sc st"><div class="sl tl" data-e="Online" data-h="ऑनलाइन">Online</div><div class="sv" id="hs-online">₹0</div></div>
       <div class="sc sr"><div class="sl tl" data-e="Udhar Pending" data-h="उधार बाकी">Udhar</div><div class="sv" id="hs-p">₹0</div></div>
       <div class="sc sa"><div class="sl tl" data-e="Revenue" data-h="राजस्व">Revenue</div><div class="sv" id="hs-r">₹0</div></div>
     </div>
@@ -326,6 +344,8 @@
       <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;flex:1;min-width:200px">
         <button class="fp active" onclick="setFilt('all')" id="f-all">All</button>
         <button class="fp" onclick="setFilt('cash')" id="f-cash">Cash</button>
+        <button class="fp" onclick="setFilt('online')" id="f-online">Online</button>
+        <button class="fp" onclick="setFilt('split')" id="f-split">Cash + Online</button>
         <button class="fp" onclick="setFilt('udhar')" id="f-udhar">Udhar</button>
         <button class="fp" onclick="setFilt('paid')" id="f-paid">Paid</button>
       </div>
@@ -843,12 +863,27 @@
         <label class="tl" data-e="Phone" data-h="फ़ोन">Phone</label>
         <input type="text" id="edord-cphone" style="margin-top:4px"/>
       </div>
-      <div style="min-width:110px">
+      <div style="min-width:125px">
         <label class="tl" data-e="Payment" data-h="भुगतान">Payment</label>
-        <select id="edord-udhar" style="margin-top:4px;height:38px">
+        <select id="edord-udhar" onchange="onEdUdharChg()" style="margin-top:4px;height:38px">
           <option value="no">Cash</option>
+          <option value="online">Online</option>
+          <option value="split">Cash + Online</option>
           <option value="yes">Udhar</option>
         </select>
+      </div>
+    </div>
+    <div id="edord-split-row" style="display:none;margin-bottom:.7rem;background:var(--s2);border:1px solid var(--bdr);border-radius:var(--rs);padding:.55rem .75rem">
+      <div style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap">
+        <div style="flex:1;min-width:110px">
+          <label class="tl" data-e="Cash Amount (₹)" data-h="नकद राशि (₹)">Cash Amount (₹)</label>
+          <input type="number" id="edord-pay-cash" min="0" step="0.01" oninput="onEdSplitPayInput('cash')" style="margin-top:4px;height:34px"/>
+        </div>
+        <div style="flex:1;min-width:110px">
+          <label class="tl" data-e="Online Amount (₹)" data-h="ऑनलाइन राशि (₹)">Online Amount (₹)</label>
+          <input type="number" id="edord-pay-online" min="0" step="0.01" oninput="onEdSplitPayInput('online')" style="margin-top:4px;height:34px"/>
+        </div>
+        <div id="edord-split-status" style="font-size:11px;font-weight:600;padding-bottom:6px;color:var(--t2)"></div>
       </div>
     </div>
     <div class="tw">

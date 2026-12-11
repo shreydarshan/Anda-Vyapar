@@ -62,12 +62,18 @@ function openEditOrder(id) {
       : 'Payment has already been received against this order — it cannot be safely edited without risking the payment ledger.')
       : ''
   };
+  const payMode = getOrderPayMode(o);
+  const pa = getOrderPayAmounts(o);
   document.getElementById('edord-cname').value = o.cname === 'Walk-in' || o.cname === 'सामान्य ग्राहक' ? '' : o.cname;
   document.getElementById('edord-cphone').value = o.cphone || '';
-  document.getElementById('edord-udhar').value = o.isUdhar ? 'yes' : 'no';
+  document.getElementById('edord-udhar').value = payMode === 'udhar' ? 'yes' : payMode === 'online' ? 'online' : payMode === 'split' ? 'split' : 'no';
   document.getElementById('edord-udhar').disabled = edCtx.blocked;
   document.getElementById('edord-cname').disabled = edCtx.blocked;
   document.getElementById('edord-cphone').disabled = edCtx.blocked;
+  const edCash = document.getElementById('edord-pay-cash');
+  const edOnline = document.getElementById('edord-pay-online');
+  if (edCash) { edCash.value = payMode === 'split' ? pa.cash : ''; edCash.disabled = edCtx.blocked; }
+  if (edOnline) { edOnline.value = payMode === 'split' ? pa.online : ''; edOnline.disabled = edCtx.blocked; }
   const warn = document.getElementById('edord-blocked-warn');
   if (warn) warn.style.display = edCtx.blocked ? 'block' : 'none';
   if (warn) warn.textContent = edCtx.blockedReason;
@@ -75,7 +81,22 @@ function openEditOrder(id) {
   document.getElementById('edord-type').value = 'box';
   document.getElementById('edord-qty').value = '';
   edRenderItems();
+  onEdUdharChg();
   document.getElementById('edord-modal').style.display = 'flex';
+}
+
+function onEdUdharChg() {
+  const mode = document.getElementById('edord-udhar').value;
+  const row = document.getElementById('edord-split-row');
+  if (row) row.style.display = mode === 'split' ? 'block' : 'none';
+  if (mode === 'split' && edCtx && edCtx.pricing) {
+    syncSplitPayInputs(null, edCtx.pricing.total, 'edord-pay-cash', 'edord-pay-online', 'edord-split-status');
+  }
+}
+
+function onEdSplitPayInput(source) {
+  const tot = edCtx && edCtx.pricing ? edCtx.pricing.total : 0;
+  syncSplitPayInputs(source, tot, 'edord-pay-cash', 'edord-pay-online', 'edord-split-status');
 }
 
 function closeEditOrder() { document.getElementById('edord-modal').style.display = 'none'; edCtx = null; }
@@ -139,6 +160,9 @@ function edRenderItems() {
   const pricing = calcTotalWithDiscount(edCtx.items);
   document.getElementById('edord-total').textContent = formatIndianCurrency(pricing.total);
   edCtx.pricing = pricing;
+  if (document.getElementById('edord-udhar').value === 'split') {
+    syncSplitPayInputs(null, pricing.total, 'edord-pay-cash', 'edord-pay-online', 'edord-split-status');
+  }
 }
 
 function edSave() {
@@ -146,7 +170,8 @@ function edSave() {
   const o = edCtx.order;
   const newCname = document.getElementById('edord-cname').value.trim() || (lang === 'hi' ? 'सामान्य ग्राहक' : 'Walk-in');
   const newCphone = document.getElementById('edord-cphone').value.trim();
-  const newIsUdhar = document.getElementById('edord-udhar').value === 'yes';
+  const paySelect = document.getElementById('edord-udhar').value;
+  const newIsUdhar = paySelect === 'yes';
   if (newIsUdhar && !newCname) { toast(lang === 'hi' ? 'उधार के लिए नाम अनिवार्य है' : 'Customer name required for Udhar', 'te'); return; }
   if (!edCtx.items.length) { toast(lang === 'hi' ? 'कम से कम एक आइटम रखें' : 'Order must have at least one item', 'te'); return; }
 
@@ -154,6 +179,9 @@ function edSave() {
   const newTotalEggs = pricing.eggs;
   const newTotalAmt = pricing.total;
   if (!(newTotalAmt > 0)) { toast(lang === 'hi' ? 'कुल राशि ₹0 है' : 'Total amount is ₹0', 'te'); return; }
+
+  const payInfo = resolveOrderPayment(paySelect, newTotalAmt, 'edord-pay-cash', 'edord-pay-online');
+  if (!payInfo.ok) { toast(payInfo.error, 'te'); return; }
 
   // ── STOCK: reconcile atomically (spec section 1/7) ──────────────
   const oldEggs = safeNum(o.totalEggs);
@@ -196,7 +224,9 @@ function edSave() {
   if (o.cphone !== newCphone) changes.push((lang === 'hi' ? 'फ़ोन: ' : 'Phone: ') + (o.cphone || '\u2014') + ' \u2192 ' + (newCphone || '\u2014'));
   if (oldAmt.toFixed(2) !== newTotalAmt.toFixed(2)) changes.push((lang === 'hi' ? 'राशि: ' : 'Amount: ') + formatIndianCurrency(oldAmt) + ' \u2192 ' + formatIndianCurrency(newTotalAmt));
   if (oldEggs !== newTotalEggs) changes.push((lang === 'hi' ? 'मात्रा: ' : 'Qty: ') + bdStr(oldEggs) + ' \u2192 ' + bdStr(newTotalEggs));
-  if (oldIsUdhar !== newIsUdhar) changes.push((lang === 'hi' ? 'भुगतान प्रकार: ' : 'Payment: ') + (oldIsUdhar ? 'Udhar' : 'Cash') + ' \u2192 ' + (newIsUdhar ? 'Udhar' : 'Cash'));
+  const oldPayLabel = formatOrderPayLabel(o);
+  const newPayLabel = formatOrderPayLabel({ isUdhar: payInfo.isUdhar, paid: payInfo.paid, paymentMode: payInfo.paymentMode, cashAmt: payInfo.cashAmt, onlineAmt: payInfo.onlineAmt, totalAmt: newTotalAmt });
+  if (oldPayLabel !== newPayLabel) changes.push((lang === 'hi' ? 'भुगतान प्रकार: ' : 'Payment: ') + oldPayLabel + ' \u2192 ' + newPayLabel);
   if (changes.length) {
     if (!Array.isArray(o.editHistory)) o.editHistory = [];
     o.editHistory.push({ ts: nowStr(), changes });
@@ -207,7 +237,10 @@ function edSave() {
   o.items = JSON.parse(JSON.stringify(edCtx.items));
   o.totalEggs = newTotalEggs; o.totalAmt = newTotalAmt;
   o.boxes = bd.boxes; o.trays = bd.trays; o.pieces = bd.pieces;
-  o.isUdhar = newIsUdhar; o.paid = !newIsUdhar;
+  o.isUdhar = payInfo.isUdhar; o.paid = payInfo.paid;
+  o.paymentMode = payInfo.paymentMode;
+  o.cashAmt = payInfo.cashAmt;
+  o.onlineAmt = payInfo.onlineAmt;
 
   closeEditOrder();
   renderStock(); renderStockLog();
