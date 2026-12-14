@@ -549,9 +549,17 @@ const SyncService = (function () {
     return true;
   }
 
+  let _lastSyncErr = '';
+  function isOfflineError(msg) {
+    if (!navigator.onLine) return true;
+    return /failed to fetch|networkerror|load failed|network request failed|timeout|internet|enotfound|econnrefused|err_network/i.test(String(msg || ''));
+  }
+
   async function syncWithRetry(maxAttempts, pullFirst) {
     maxAttempts = maxAttempts || 4;
+    _lastSyncErr = '';
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      if (!navigator.onLine) { _lastSyncErr = 'offline'; return false; }
       try {
         if (pullFirst) {
           await pullAndMerge();
@@ -560,8 +568,10 @@ const SyncService = (function () {
         return true;
       }
       catch (e) {
-        console.warn('[Sync] attempt', attempt + 1, 'failed:', e.message);
-        if (e.message && e.message.indexOf('workspace changed mid-sync') !== -1) return false;
+        _lastSyncErr = (e && e.message) ? e.message : String(e || '');
+        console.warn('[Sync] attempt', attempt + 1, 'failed:', _lastSyncErr);
+        if (_lastSyncErr.indexOf('workspace changed mid-sync') !== -1) return false;
+        if (!navigator.onLine) return false;
         if (attempt < maxAttempts - 1) await new Promise(r => setTimeout(r, Math.min(8000, 1000 * Math.pow(2, attempt))));
       }
     }
@@ -902,21 +912,42 @@ const SyncService = (function () {
     const dirtyVersionAtStart = SyncQueue.dirtyVersion();
     try {
       const ok = await syncWithRetry(2, !!pullFirst);
-      if (ok) { SyncQueue.clearIfUnchangedSince(dirtyVersionAtStart); setSyncStatus('on'); }
-      else { setSyncStatus('error'); console.warn('[Sync] background sync failed after retries — will try again shortly.'); }
+      if (ok) {
+        SyncQueue.clearIfUnchangedSince(dirtyVersionAtStart);
+        setSyncStatus('on');
+      } else if (!navigator.onLine || isOfflineError(_lastSyncErr)) {
+        setSyncStatus(SyncQueue.isDirty() ? 'waiting' : 'off');
+      } else {
+        setSyncStatus('error');
+        console.warn('[Sync] background sync failed after retries — will try again shortly.');
+      }
     } finally { syncing = false; }
   }
 
   async function manualSync() {
     if (!client() || !uid()) { toast(lang === 'hi' ? 'यह लोकल डिवाइस पर चल रहा है' : 'Running local-only on this device', 'ti'); return; }
+    if (!navigator.onLine) {
+      setSyncStatus(SyncQueue.isDirty() ? 'waiting' : 'off');
+      toast(lang === 'hi' ? 'ऑफ़लाइन — डेटा लोकल सेव है, इंटरनेट आने पर सिंक होगा' : 'Offline — saved locally, will sync when internet returns', 'ti');
+      return;
+    }
     if (syncing) { toast(lang === 'hi' ? 'सिंक पहले से चल रहा है...' : 'Sync already in progress…', 'ti'); return; }
     syncing = true;
     setSyncStatus('spin');
     const dirtyVersionAtStart = SyncQueue.dirtyVersion();
     try {
       const ok = await syncWithRetry(4, true);
-      if (ok) { SyncQueue.clearIfUnchangedSince(dirtyVersionAtStart); setSyncStatus('on'); toast(lang === 'hi' ? 'क्लाउड सिंक पूरा हुआ' : 'Cloud sync complete', 'ts'); }
-      else { setSyncStatus('error'); toast(lang === 'hi' ? 'सिंक विफल — बाद में फिर कोशिश होगी' : 'Sync failed — will retry automatically', 'te'); }
+      if (ok) {
+        SyncQueue.clearIfUnchangedSince(dirtyVersionAtStart);
+        setSyncStatus('on');
+        toast(lang === 'hi' ? 'क्लाउड सिंक पूरा हुआ' : 'Cloud sync complete', 'ts');
+      } else if (!navigator.onLine || isOfflineError(_lastSyncErr)) {
+        setSyncStatus(SyncQueue.isDirty() ? 'waiting' : 'off');
+        toast(lang === 'hi' ? 'ऑफ़लाइन — डेटा लोकल सेव है, इंटरनेट आने पर सिंक होगा' : 'Offline — saved locally, will sync when internet returns', 'ti');
+      } else {
+        setSyncStatus('error');
+        toast(lang === 'hi' ? 'सिंक विफल — बाद में फिर कोशिश होगी' : 'Sync failed — will retry automatically', 'te');
+      }
     } finally { syncing = false; }
     renderQueueDisplay();
   }
@@ -934,7 +965,7 @@ const SyncService = (function () {
   }
 
   window.addEventListener('online', () => { isOnline = true; if (AuthService.getUser()) syncInBackground(true); });
-  window.addEventListener('offline', () => { isOnline = false; if (AuthService.getUser()) setSyncStatus('off'); });
+  window.addEventListener('offline', () => { isOnline = false; if (AuthService.getUser()) setSyncStatus(SyncQueue.isDirty() ? 'waiting' : 'off'); });
 
   // ── DELETE ALL CLOUD DATA (separate, far more destructive than a
   // local reset — deletes this account's rows from every business
