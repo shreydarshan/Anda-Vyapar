@@ -121,12 +121,11 @@ const SyncService = (function () {
       return {
         orders: raw.orders || {}, stock: raw.stock || {}, udhar: raw.udhar || {}, supplier: raw.supplier || {},
         // orderItems maps a pushed order_item's cloud row id -> the
-        // LOCAL order id it belongs to (spec item 1: needed to detect
-        // "this specific item used to exist under this order, and no
-        // longer does" when an order is edited to remove a line item).
-        orderItems: raw.orderItems || {}
+        // LOCAL order id it belongs to
+        orderItems: raw.orderItems || {},
+        customers: raw.customers || {}
       };
-    } catch (e) { return { orders: {}, stock: {}, udhar: {}, supplier: {}, orderItems: {} }; }
+    } catch (e) { return { orders: {}, stock: {}, udhar: {}, supplier: {}, orderItems: {}, customers: {} }; }
   }
   function saveFingerprints(fp) {
     try { localStorage.setItem(syncedKey(), JSON.stringify(fp)); } catch (e) {}
@@ -245,12 +244,19 @@ const SyncService = (function () {
     }, { onConflict: 'user_id' }), 'rates');
     checkGen();
 
-    // customers (distinct billing customer names seen in orders — NOT suppliers)
+    // customers (distinct billing customer names seen in orders — incremental via fp.customers)
     const walkinNames = new Set(['Walk-in', 'सामान्य ग्राहक']);
     const custMap = {};
     orders.forEach(o => { if (o.cname && !walkinNames.has(o.cname)) custMap[o.cname] = o.cphone || custMap[o.cname] || ''; });
-    const custRows = Object.keys(custMap).map(name => ({ user_id: userId, name, phone: custMap[name] || '' }));
-    if (custRows.length) await run(c.from('customers').upsert(custRows, { onConflict: 'user_id,name' }), 'customers');
+    const changedCustRows = [];
+    for (const name of Object.keys(custMap)) {
+      const phone = custMap[name] || '';
+      if (fp.customers[name] !== phone) changedCustRows.push({ user_id: userId, name, phone });
+    }
+    if (changedCustRows.length) {
+      await run(c.from('customers').upsert(changedCustRows, { onConflict: 'user_id,name' }), 'customers');
+      changedCustRows.forEach(r => { fp.customers[r.name] = r.phone; });
+    }
     checkGen();
 
     // orders — upsert keyed by (user_id, client_order_id); returns cloud ids.

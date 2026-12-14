@@ -190,12 +190,15 @@ function removePartyUdharEntry(partySaleId, partyNameHint) {
   });
 }
 
-function upsertPartyUdharEntry(sale, oldPartyName) {
+function upsertPartyUdharEntry(sale, oldPartyName, opts) {
   removePartyUdharEntry(sale.id, oldPartyName);
+  const silent = !!(opts && opts.silent);
   if (!(safeNum(sale.udharAmt) > 0)) {
-    if (typeof updUdharCount === 'function') updUdharCount();
-    if (typeof refreshUdharDatalist === 'function') refreshUdharDatalist();
-    if (typeof renderUdhar === 'function') renderUdhar();
+    if (!silent) {
+      if (typeof updUdharCount === 'function') updUdharCount();
+      if (typeof refreshUdharDatalist === 'function') refreshUdharDatalist();
+      if (typeof renderUdhar === 'function') renderUdhar();
+    }
     return;
   }
   if (!udhar[sale.partyName]) udhar[sale.partyName] = { entries: [], total: 0, settlements: [] };
@@ -212,18 +215,20 @@ function upsertPartyUdharEntry(sale, oldPartyName) {
     settled: false
   });
   udhar[sale.partyName].total = +(safeNum(udhar[sale.partyName].total) + safeNum(sale.udharAmt)).toFixed(2);
-  if (typeof updUdharCount === 'function') updUdharCount();
-  if (typeof refreshUdharDatalist === 'function') refreshUdharDatalist();
-  if (typeof renderUdhar === 'function') renderUdhar();
+  if (!silent) {
+    if (typeof updUdharCount === 'function') updUdharCount();
+    if (typeof refreshUdharDatalist === 'function') refreshUdharDatalist();
+    if (typeof renderUdhar === 'function') renderUdhar();
+  }
 }
 
-function reconcilePartyUdharEntries() {
+function reconcilePartyUdharEntries(opts) {
   if (!Array.isArray(partySales)) return;
   partySales.forEach(s => {
     if (!(safeNum(s.udharAmt) > 0)) return;
     const u = udhar[s.partyName];
     const hasLinked = u && Array.isArray(u.entries) && u.entries.some(e => e.partySaleId === s.id);
-    if (!hasLinked) upsertPartyUdharEntry(s);
+    if (!hasLinked) upsertPartyUdharEntry(s, undefined, opts);
   });
 }
 

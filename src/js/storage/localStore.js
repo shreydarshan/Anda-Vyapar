@@ -39,7 +39,7 @@ function applyPayload(d) {
   if (d.stockLog) stockLog = d.stockLog;
   if (d.custLedger) custLedger = sanitizeCustLedger(d.custLedger);
   if (d.partySales) partySales = sanitizePartySales(d.partySales);
-  if (typeof reconcilePartyUdharEntries === 'function') reconcilePartyUdharEntries();
+  if (typeof reconcilePartyUdharEntries === 'function') reconcilePartyUdharEntries({ silent: true });
   if (d.lang) lang = d.lang;
 }
 
@@ -253,7 +253,7 @@ async function ld() {
       const l = localStorage.getItem(p + 'l'); if (l) lang = l;
       const cl = localStorage.getItem(p + 'cl'); if (cl) custLedger = sanitizeCustLedger(JSON.parse(cl));
       if (ps) partySales = sanitizePartySales(JSON.parse(ps));
-      if (typeof reconcilePartyUdharEntries === 'function') reconcilePartyUdharEntries();
+      if (typeof reconcilePartyUdharEntries === 'function') reconcilePartyUdharEntries({ silent: true });
       return true;
     } catch (e) { return false; }
   }

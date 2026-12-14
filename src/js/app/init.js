@@ -58,7 +58,7 @@ async function boot() {
   safeStep('restoreRates', restoreRates);
   safeStep('restoreShop', restoreShop);
   safeStep('restoreSettings', restoreSettings);
-  safeStep('reconcilePartyUdhar', () => { if (typeof reconcilePartyUdharEntries === 'function') reconcilePartyUdharEntries(); });
+  safeStep('reconcilePartyUdhar', () => { if (typeof reconcilePartyUdharEntries === 'function') reconcilePartyUdharEntries({ silent: true }); });
   safeStep('refreshUdharDatalist', refreshUdharDatalist);
   safeStep('refreshCpDatalist', refreshCpDatalist);
   safeStep('refreshPartyDatalist', () => { if (typeof refreshPartyDatalist === 'function') refreshPartyDatalist(); });
