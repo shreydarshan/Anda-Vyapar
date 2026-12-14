@@ -394,7 +394,12 @@ const SyncService = (function () {
       }
       for (const s of (udhar[name].settlements || [])) {
         const id = await AndaUUID.v5('udhar_payment:' + userId + ':' + name + ':' + s.ts);
-        const row = { id, user_id: userId, customer_name: name, order_id: null, amount: s.amt, note: 'Settlement', is_payment: true };
+        const modeNote = s.paymentMode === 'split'
+          ? `Settlement|split|${safeNum(s.cashAmt)}|${safeNum(s.onlineAmt)}`
+          : s.paymentMode === 'online'
+            ? 'Settlement|online'
+            : 'Settlement';
+        const row = { id, user_id: userId, customer_name: name, order_id: null, amount: s.amt, note: modeNote, is_payment: true };
         const sig = fingerprint(row);
         udharSigs[id] = sig;
         if (fp.udhar[id] === sig) continue;
@@ -583,7 +588,17 @@ const SyncService = (function () {
       const ts = rowDate.toLocaleString('en-IN');
       const isoDate = localIsoDate(rowDate);
       if (row.is_payment) {
-        udhar[row.customer_name].settlements.push({ amt: row.amount, ts, isoDate });
+        const noteStr = String(row.note || '');
+        let paymentMode = 'cash', cashAmt = row.amount, onlineAmt = 0;
+        if (noteStr === 'Settlement|online') {
+          paymentMode = 'online'; cashAmt = 0; onlineAmt = row.amount;
+        } else if (noteStr.startsWith('Settlement|split|')) {
+          const parts = noteStr.split('|');
+          const c = safeNum(parts[2]), o = safeNum(parts[3]);
+          if (c > 0 && o > 0) { paymentMode = 'split'; cashAmt = c; onlineAmt = o; }
+          else if (o > 0) { paymentMode = 'online'; cashAmt = 0; onlineAmt = o; }
+        }
+        udhar[row.customer_name].settlements.push({ amt: row.amount, paymentMode, cashAmt, onlineAmt, ts, isoDate });
       } else {
         const localOrderId = row.order_id ? cloudIdToLocalId[row.order_id] : null;
         udhar[row.customer_name].entries.push({ orderId: localOrderId || null, amt: row.amount, itemDesc: row.note || '', boxes: 0, trays: 0, pieces: 0, totalEggs: 0, ts, settled: false });

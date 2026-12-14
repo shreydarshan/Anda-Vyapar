@@ -25,7 +25,9 @@ let stockLogVisibleCount = 20;
 const STOCK_LOG_PAGE_SIZE = 20;
 let reportDaysShown = 30; // "Show all" expands this
 let curSlipOrder = null;
+let curSlipPartySale = null;
 let custLedger = {}; // {name:{phone,entries:[],totalOwed}}
+let partySales = []; // [{id,partyName,phone,vehicleNo,type,qty,ratePerEgg,eggs,boxes,trays,pieces,totalAmt,paymentMode,cashAmt,onlineAmt,udharAmt,ts,isoDate}]
 let settleCtx = null;
 let custPayCtx = null;
 let custOweFilterActive = false;
@@ -68,6 +70,7 @@ function resetBusinessState() {
   stock = { eggs: 0 };
   stockLog = [];
   custLedger = {};
+  partySales = [];
 }
 
 // ── RUNTIME MODE ──────────────────────────────────────────

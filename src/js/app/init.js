@@ -53,12 +53,15 @@ async function boot() {
     resetBusinessState();
   }
 
+  safeStep('initCommaInputs', () => { if (typeof initCommaInputs === 'function') initCommaInputs(); });
   safeStep('applyLang', applyLang);
   safeStep('restoreRates', restoreRates);
   safeStep('restoreShop', restoreShop);
   safeStep('restoreSettings', restoreSettings);
+  safeStep('reconcilePartyUdhar', () => { if (typeof reconcilePartyUdharEntries === 'function') reconcilePartyUdharEntries(); });
   safeStep('refreshUdharDatalist', refreshUdharDatalist);
   safeStep('refreshCpDatalist', refreshCpDatalist);
+  safeStep('refreshPartyDatalist', () => { if (typeof refreshPartyDatalist === 'function') refreshPartyDatalist(); });
   safeStep('updUdharCount', updUdharCount);
   safeStep('renderStock', renderStock);
   safeStep('renderStockLog', renderStockLog);
@@ -66,6 +69,7 @@ async function boot() {
   safeStep('renderUdhar', renderUdhar);
   safeStep('renderReport', renderReport);
   safeStep('renderCustPage', renderCustPage);
+  safeStep('renderPartySales', () => { if (typeof renderPartySales === 'function') renderPartySales(); });
   safeStep('cleanupInvalidOrders', () => { if (typeof cleanupInvalidOrders === 'function') cleanupInvalidOrders(); });
   safeStep('orderCountBadge', () => { document.getElementById('order-count').textContent = orders.length; });
   safeStep('dateClock', () => { updateDate(); setInterval(updateDate, 30000); });
@@ -91,13 +95,13 @@ async function boot() {
   });
 
   // 2) Billing is ALWAYS the first screen — this must never be skipped.
+  safeStep('keyboardShortcuts', () => { if (typeof KeyboardShortcuts !== 'undefined') KeyboardShortcuts.init(); });
+  safeStep('billingKeyboardFlow', () => { if (typeof BillingKeyboardFlow !== 'undefined') BillingKeyboardFlow.init(); });
   safeStep('goTab', () => {
     const hashTab = location.hash ? location.hash.slice(1) : '';
     goTab(hashTab && document.getElementById('page-' + hashTab) ? hashTab : 'orders');
     refreshOrdTypeRates();
   });
-  safeStep('keyboardShortcuts', () => { if (typeof KeyboardShortcuts !== 'undefined') KeyboardShortcuts.init(); });
-  safeStep('billingKeyboardFlow', () => { if (typeof BillingKeyboardFlow !== 'undefined') BillingKeyboardFlow.init(); });
 
   // 3) Auth wiring (form listeners, live auth-change listener, start
   //    background sync if appropriate) — this must ALWAYS run, same

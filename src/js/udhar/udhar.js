@@ -21,7 +21,7 @@ function refreshUdharDatalist(){
 }
 function addUdhar(){
   const cn=document.getElementById('u-cname').value.trim();
-  const amt=parseFloat(document.getElementById('u-amt').value);
+  const amt=parseNumField(document.getElementById('u-amt').value);
   const note=document.getElementById('u-note').value.trim();
   if(!cn){toast(lang==='hi'?'नाम डालें':'Enter customer name','te');return;}
   if(!amt||amt<=0){toast(lang==='hi'?'सही राशि डालें':'Enter valid amount','te');return;}
@@ -45,10 +45,11 @@ function openEditUdharEntry(cn,idx){
   const u=udhar[cn]; if(!u) return;
   const e=u.entries[idx];
   if(e.orderId){toast(lang==='hi'?'यह एंट्री ऑर्डर से जुड़ी है — ऑर्डर संपादित करें':'This entry is linked to an order — edit the order instead','te');return;}
+  if(e.partySaleId){toast(lang==='hi'?'यह एंट्री पार्टी बिक्री से जुड़ी है — पार्टी सेक्शन में संपादित करें':'This entry is linked to a Party sale — edit it in the Party section','te');return;}
   if(e.settled){toast(lang==='hi'?'इस एंट्री का भुगतान हो चुका है — संपादित नहीं किया जा सकता':'This entry has already been settled — it cannot be edited','te');return;}
   udharEditCtx={cn,idx};
   document.getElementById('eduh-cname').value=cn;
-  document.getElementById('eduh-amt').value=e.amt;
+  setCommaInputVal('eduh-amt', e.amt);
   document.getElementById('eduh-note').value=e.itemDesc||'';
   document.getElementById('eduh-modal').style.display='flex';
 }
@@ -57,7 +58,7 @@ function saveEditUdharEntry(){
   if(!udharEditCtx)return;
   const {cn,idx}=udharEditCtx;
   const newCn=document.getElementById('eduh-cname').value.trim();
-  const amt=parseFloat(document.getElementById('eduh-amt').value);
+  const amt=parseNumField(document.getElementById('eduh-amt').value);
   const note=document.getElementById('eduh-note').value.trim();
   if(!newCn){toast(lang==='hi'?'नाम डालें':'Enter customer name','te');return;}
   if(!amt||amt<=0){toast(lang==='hi'?'सही राशि डालें':'Enter valid amount','te');return;}
@@ -101,25 +102,83 @@ function openSettleModal(cn){
     </div>
     <p style="font-size:12px;color:var(--t2);margin-bottom:.5rem" class="tl" data-e="Enter the amount received. Partial payment is allowed — it will deduct from the oldest entries first." data-h="मिली हुई राशि डालें। आंशिक भुगतान ठीक है — पुरानी एंट्री से पहले घटेगा।">Enter the amount received. Partial payment allowed — deducts from oldest entries first.</p>
   `;
-  document.getElementById('settle-amt-input').value='';
-  document.getElementById('settle-remaining').textContent='';
+  resetSettleInputs();
   document.getElementById('settle-modal').style.display='flex';
   // Auto-focus (spec section 8): ready to type the amount immediately.
   const amtInput = document.getElementById('settle-amt-input');
   if (amtInput) amtInput.focus();
 }
+function resetSettleInputs(){
+  const modeEl = document.getElementById('settle-pay-mode');
+  if (modeEl) modeEl.value = 'cash';
+  ['settle-amt-input','settle-pay-cash','settle-pay-online'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.value = '';
+  });
+  const stEl = document.getElementById('settle-split-total'); if (stEl) stEl.textContent = '';
+  const remEl = document.getElementById('settle-remaining'); if (remEl) remEl.textContent = '';
+  onSettlePayModeChange();
+}
+function onSettlePayModeChange(){
+  const mode = (document.getElementById('settle-pay-mode') || {}).value || 'cash';
+  const singleWrap = document.getElementById('settle-single-wrap');
+  const splitWrap = document.getElementById('settle-split-wrap');
+  if (singleWrap) singleWrap.style.display = mode === 'split' ? 'none' : 'block';
+  if (splitWrap) splitWrap.style.display = mode === 'split' ? 'block' : 'none';
+  if (mode === 'split') {
+    const cEl = document.getElementById('settle-pay-cash');
+    if (cEl) cEl.focus();
+  } else {
+    const aEl = document.getElementById('settle-amt-input');
+    if (aEl) aEl.focus();
+  }
+  onSettleAmtInput();
+}
 function closeSettleModal(){document.getElementById('settle-modal').style.display='none';settleCtx=null;}
+function getSettlePayBreakdown(){
+  const mode = (document.getElementById('settle-pay-mode') || {}).value || 'cash';
+  if (mode === 'split') {
+    const cRaw = document.getElementById('settle-pay-cash').value;
+    const oRaw = document.getElementById('settle-pay-online').value;
+    const c = cRaw === '' ? 0 : parseNumField(cRaw);
+    const o = oRaw === '' ? 0 : parseNumField(oRaw);
+    if (!Number.isFinite(c) || !Number.isFinite(o) || c < 0 || o < 0) {
+      return { valid: false, amt: 0, paymentMode: 'split', cashAmt: 0, onlineAmt: 0 };
+    }
+    const amt = +(c + o).toFixed(2);
+    const actualMode = c > 0 && o > 0 ? 'split' : o > 0 ? 'online' : 'cash';
+    return { valid: true, amt, paymentMode: actualMode, cashAmt: +c.toFixed(2), onlineAmt: +o.toFixed(2) };
+  }
+  const amt = parseNumField(document.getElementById('settle-amt-input').value) || 0;
+  return {
+    valid: amt > 0,
+    amt: +amt.toFixed(2),
+    paymentMode: mode === 'online' ? 'online' : 'cash',
+    cashAmt: mode === 'online' ? 0 : +amt.toFixed(2),
+    onlineAmt: mode === 'online' ? +amt.toFixed(2) : 0
+  };
+}
 function onSettleAmtInput(){
   if(!settleCtx)return;
-  const amt=parseFloat(document.getElementById('settle-amt-input').value)||0;
+  const mode = (document.getElementById('settle-pay-mode') || {}).value || 'cash';
+  const bp = getSettlePayBreakdown();
+  const stEl = document.getElementById('settle-split-total');
+  if (stEl) {
+    if (mode === 'split' && bp.valid && bp.amt > 0) {
+      stEl.textContent = (lang === 'hi' ? 'कुल प्राप्त: ' : 'Total received: ') + formatIndianCurrency(bp.amt);
+    } else {
+      stEl.textContent = '';
+    }
+  }
+  const amt = bp.amt;
   const total=udhar[settleCtx.cn]?.total||0;
   const rem=Math.max(0,total-amt);
   const el=document.getElementById('settle-remaining');
-  if(amt<=0){el.textContent='';return;}
-  if(amt>total){
+  if(!bp.valid || amt<=0){el.textContent='';return;}
+  if(amt>total+0.001){
     el.style.color='var(--red)';
     el.textContent=(lang==='hi'?'⚠️ राशि बकाया से ज्यादा है! बकाया: ':'⚠️ Amount exceeds pending! Pending: ')+formatIndianCurrency(total);
-  }else if(amt===total){
+  }else if(Math.abs(amt-total)<=0.001){
     el.style.color='var(--grn)';
     el.textContent=lang==='hi'?'✓ पूरा बकाया चुकता हो जाएगा':'✓ Full amount — udhar fully cleared!';
   }else{
@@ -130,25 +189,64 @@ function onSettleAmtInput(){
 function confirmPartialSettle(){
   if(!settleCtx)return;
   const cn=settleCtx.cn;
-  let amtReceived=parseFloat(document.getElementById('settle-amt-input').value);
-  if(!amtReceived||amtReceived<=0){toast(lang==='hi'?'राशि डालें':'Enter amount','te');return;}
+  const bp = getSettlePayBreakdown();
+  if(!bp.valid || bp.amt<=0){toast(lang==='hi'?'सही राशि डालें':'Enter valid amount','te');return;}
+  const amtReceived = bp.amt;
   const u=udhar[cn];
   if(amtReceived>u.total+0.001){toast(lang==='hi'?'राशि बकाया से ज्यादा नहीं हो सकती':'Amount cannot exceed pending','te');return;}
   const pay=Math.min(amtReceived,u.total);
   // Record in settlement history
   if(!u.settlements)u.settlements=[];
-  u.settlements.unshift({amt:+pay.toFixed(2),ts:nowStr(),isoDate:isoToday()});
-  // Deduct from oldest unsettled entries
-  let remaining=pay;
+  u.settlements.unshift({
+    amt:+pay.toFixed(2),
+    paymentMode: bp.paymentMode,
+    cashAmt: bp.cashAmt,
+    onlineAmt: bp.onlineAmt,
+    ts:nowStr(),
+    isoDate:isoToday()
+  });
+  // Deduct from oldest unsettled entries (and sync linked Party sales)
+  let remCash = Math.min(bp.cashAmt, pay);
+  let remOnline = Math.max(0, +(pay - remCash).toFixed(2));
   const reversed=[...u.entries].map((e,i)=>({e,i})).reverse();
   for(const {e,i} of reversed){
-    if(e.settled||remaining<=0)continue;
-    if(e.amt<=remaining+0.001){remaining=+(remaining-e.amt).toFixed(2);u.entries[i].settled=true;if(e.orderId){const o=orders.find(x=>x.id===e.orderId);if(o)o.paid=true;}}
-    else{u.entries[i].amt=+(e.amt-remaining).toFixed(2);remaining=0;}
+    if(e.settled||(remCash<=0&&remOnline<=0))continue;
+    let need = safeNum(e.amt);
+    const takeCash = Math.min(need, remCash);
+    remCash = +(remCash - takeCash).toFixed(2);
+    need = +(need - takeCash).toFixed(2);
+    const takeOnline = Math.min(need, remOnline);
+    remOnline = +(remOnline - takeOnline).toFixed(2);
+    need = +(need - takeOnline).toFixed(2);
+    const applied = +(takeCash + takeOnline).toFixed(2);
+    if(applied<=0)continue;
+    if(need<=0.001){
+      u.entries[i].settled=true;
+      if(e.orderId){const o=orders.find(x=>x.id===e.orderId);if(o)o.paid=true;}
+    }else{
+      u.entries[i].amt=need;
+    }
+    if(e.partySaleId && typeof partySales !== 'undefined'){
+      const ps = partySales.find(x => x.id === e.partySaleId);
+      if(ps){
+        ps.cashAmt = +(safeNum(ps.cashAmt) + takeCash).toFixed(2);
+        ps.onlineAmt = +(safeNum(ps.onlineAmt) + takeOnline).toFixed(2);
+        ps.udharAmt = Math.max(0, +(safeNum(ps.udharAmt) - applied).toFixed(2));
+        if(ps.udharAmt <= 0.001){
+          ps.udharAmt = 0;
+          ps.paymentMode = (ps.cashAmt > 0 && ps.onlineAmt > 0) ? 'split' : ps.onlineAmt > 0 ? 'online' : 'cash';
+        }else{
+          ps.paymentMode = (ps.cashAmt > 0 || ps.onlineAmt > 0) ? 'udhar_split' : 'udhar';
+        }
+      }
+    }
   }
   u.total=+Math.max(0,u.total-pay).toFixed(2);
   closeSettleModal();
-  updUdharCount();renderUdhar();renderHist();svSync();
+  updUdharCount();renderUdhar();renderHist();
+  if(typeof renderPartySales === 'function') renderPartySales();
+  if(typeof renderReport === 'function') renderReport();
+  svSync();
   toast(formatIndianCurrency(pay)+(lang==='hi'?' प्राप्त हुआ — उधार अपडेट':' received — udhar updated'),'ts');
 }
 function settleEntry(cn,idx){
@@ -166,9 +264,10 @@ function settleEntry(cn,idx){
     </div>
     <p style="font-size:12px;color:var(--t2);margin-bottom:.5rem">${lang==='hi'?'जितनी राशि मिली हो वो डालें:':'Enter the amount received now:'}</p>
   `;
-  document.getElementById('settle-amt-input').value=''; // NO auto-fill
-  document.getElementById('settle-remaining').textContent='';
+  resetSettleInputs();
   document.getElementById('settle-modal').style.display='flex';
+  const amtInput = document.getElementById('settle-amt-input');
+  if (amtInput) amtInput.focus();
 }
 function settleAll(cn){
   openSettleModal(cn);
@@ -184,6 +283,12 @@ async function delUdharCust(cn){
 // should reflect instantly, not per-keystroke typing.
 const onUdharSearchInput = debounce(() => renderUdhar(), 200);
 let _expandedUdharHist=new Set();
+const _udharShownCount={};
+const _udharSettleShownCount={};
+function showMoreUdharEntries(cn){_udharShownCount[cn]=(_udharShownCount[cn]||5)+5;renderUdhar();}
+function showLessUdharEntries(cn){delete _udharShownCount[cn];renderUdhar();}
+function showMoreUdharSettles(cn){_udharSettleShownCount[cn]=(_udharSettleShownCount[cn]||5)+5;renderUdhar();}
+function showLessUdharSettles(cn){delete _udharSettleShownCount[cn];renderUdhar();}
 function toggleUdharEntryHistory(cn,idx){
   const key=cn+':'+idx;
   if(_expandedUdharHist.has(key))_expandedUdharHist.delete(key);else _expandedUdharHist.add(key);
@@ -199,9 +304,11 @@ function renderUdhar(){
   el.innerHTML=keys.map(cn=>{
     const u=udhar[cn];
     const esc=cn.replace(/\\/g,'\\\\').replace(/'/g,"\\'");
-    // Pending entries
-    const entries=u.entries.map((e,i)=>{
-      const bpArr=[];if(e.boxes)bpArr.push(e.boxes+' box');if(e.trays)bpArr.push(e.trays+' tray');if(e.pieces)bpArr.push(e.pieces+' pcs');
+    // Pending entries (up to 5 by default per customer)
+    const entryLimit=_udharShownCount[cn]||5;
+    const hasMoreEntries=u.entries.length>entryLimit;
+    const entries=u.entries.slice(0,entryLimit).map((e,i)=>{
+      const bpArr=[];if(e.boxes)bpArr.push(formatIndianNumber(e.boxes)+' box');if(e.trays)bpArr.push(formatIndianNumber(e.trays)+' tray');if(e.pieces)bpArr.push(formatIndianNumber(e.pieces)+' pcs');
       const histKey=cn+':'+i;
       const hasHist=Array.isArray(e.editHistory)&&e.editHistory.length;
       const editedBadge=hasHist?` <span style="cursor:pointer;color:var(--t3);font-size:10px" title="${lang==='hi'?'बदलाव देखें':'View changes'}" onclick="toggleUdharEntryHistory('${esc}',${i})">✎ ${lang==='hi'?'संपादित':'edited'}</span>`:'';
@@ -210,7 +317,7 @@ function renderUdhar(){
       </div>`:'';
       return`<div class="ue">
         <div style="flex:1">
-          <div style="color:var(--t2);font-size:12px">${e.ts}${e.orderId?' — Order #'+e.orderId:''}${editedBadge}</div>
+          <div style="color:var(--t2);font-size:12px">${e.ts}${e.orderId?' — Order #'+e.orderId:e.partySaleId?' — Party':''}${editedBadge}</div>
           <div style="color:var(--t1);font-size:12px;font-weight:500">${e.itemDesc||''}${bpArr.length?' ('+bpArr.join('+')+')':''}</div>
           ${histBlock}
         </div>
@@ -221,12 +328,30 @@ function renderUdhar(){
         </span>
       </div>`;
     }).join('');
-    // Settlement history
-    const settleHist=(u.settlements||[]).map(s=>`
-      <div style="display:flex;justify-content:space-between;padding:4px 0;font-size:12px;border-bottom:1px dashed var(--gb)">
-        <span style="color:var(--grn)">✓ ${lang==='hi'?'राशि मिली':'Amount received'}</span>
+    const moreEntriesBtn=(hasMoreEntries||entryLimit>5)?`<div style="display:flex;gap:8px;justify-content:center;padding-top:8px">
+      ${hasMoreEntries?`<button class="btn bo bsm" onclick="showMoreUdharEntries('${esc}')">${lang==='hi'?`और दिखाएं (${u.entries.length-entryLimit} बाकी)`:`Show more (${u.entries.length-entryLimit} more)`}</button>`:''}
+      ${entryLimit>5?`<button class="btn bo bsm" onclick="showLessUdharEntries('${esc}')">${lang==='hi'?'कम दिखाएं':'Show less'}</button>`:''}
+    </div>`:'';
+    // Settlement history (up to 5 by default per customer)
+    const allSettles=u.settlements||[];
+    const settleLimit=_udharSettleShownCount[cn]||5;
+    const hasMoreSettles=allSettles.length>settleLimit;
+    const settleHist=allSettles.slice(0,settleLimit).map(s=>{
+      const modeLbl = s.paymentMode === 'split'
+        ? (lang==='hi' ? `नकद ${formatIndianCurrency(s.cashAmt)} + ऑनलाइन ${formatIndianCurrency(s.onlineAmt)}` : `Cash ${formatIndianCurrency(s.cashAmt)} + Online ${formatIndianCurrency(s.onlineAmt)}`)
+        : s.paymentMode === 'online'
+          ? (lang==='hi' ? 'ऑनलाइन' : 'Online')
+          : (lang==='hi' ? 'नकद' : 'Cash');
+      return`
+      <div style="display:flex;justify-content:space-between;padding:4px 0;font-size:12px;border-bottom:1px dashed var(--gb);gap:6px;flex-wrap:wrap">
+        <span style="color:var(--grn)">✓ ${lang==='hi'?'राशि मिली':'Amount received'} <span style="font-size:10px;color:var(--t2);background:var(--sur);padding:1px 6px;border-radius:8px;border:1px solid var(--gb)">${modeLbl}</span></span>
         <span><strong style="color:var(--grn)">${formatIndianCurrency(s.amt)}</strong> &nbsp;<span style="color:var(--t3)">${s.ts}</span></span>
-      </div>`).join('');
+      </div>`;
+    }).join('');
+    const moreSettlesBtn=(hasMoreSettles||settleLimit>5)?`<div style="display:flex;gap:8px;justify-content:center;padding-top:6px">
+      ${hasMoreSettles?`<button class="btn bo bsm" onclick="showMoreUdharSettles('${esc}')">${lang==='hi'?`और दिखाएं (${allSettles.length-settleLimit} बाकी)`:`Show more (${allSettles.length-settleLimit} more)`}</button>`:''}
+      ${settleLimit>5?`<button class="btn bo bsm" onclick="showLessUdharSettles('${esc}')">${lang==='hi'?'कम दिखाएं':'Show less'}</button>`:''}
+    </div>`:'';
     return`<div class="uc">
       <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:6px">
         <div><div class="un">${cn}</div><div class="ua">${lang==='hi'?'बकाया:':'Pending:'} ${formatIndianCurrency(u.total)}</div></div>
@@ -236,11 +361,11 @@ function renderUdhar(){
         </div>
       </div>
       <!-- Udhar entries -->
-      <div style="margin-top:7px;border-top:1px dashed var(--pb);padding-top:7px">${entries}</div>
+      <div style="margin-top:7px;border-top:1px dashed var(--pb);padding-top:7px">${entries}${moreEntriesBtn}</div>
       <!-- Settlement history -->
       ${settleHist?`<div style="background:var(--gbg);border-radius:var(--rs);padding:.6rem .9rem;margin-top:.6rem">
         <div style="font-size:11px;font-weight:700;color:var(--grn);letter-spacing:.04em;text-transform:uppercase;margin-bottom:4px">${lang==='hi'?'भुगतान इतिहास':'Settlement History'}</div>
-        ${settleHist}
+        ${settleHist}${moreSettlesBtn}
       </div>`:''}
     </div>`;
   }).join('');

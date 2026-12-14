@@ -24,7 +24,7 @@ function buildPayload() {
     // an authoritative match, only a human-readable hint in the warning.
     accountKey: currentAccountKey,
     accountLabel: (typeof AccountStore !== 'undefined') ? AccountStore.currentLabel() : currentAccountKey,
-    rates, orders, counter, udhar, shop, stock, stockLog, custLedger, lang, ts: Date.now()
+    rates, orders, counter, udhar, shop, stock, stockLog, custLedger, partySales, lang, ts: Date.now()
   };
 }
 
@@ -38,6 +38,8 @@ function applyPayload(d) {
   if (d.stock) stock = sanitizeStock(d.stock);
   if (d.stockLog) stockLog = d.stockLog;
   if (d.custLedger) custLedger = sanitizeCustLedger(d.custLedger);
+  if (d.partySales) partySales = sanitizePartySales(d.partySales);
+  if (typeof reconcilePartyUdharEntries === 'function') reconcilePartyUdharEntries();
   if (d.lang) lang = d.lang;
 }
 

@@ -20,9 +20,9 @@ function applyLang() {
   if (slIn) slIn.textContent = h ? 'जोड़ा' : 'IN';
   if (slOut) slOut.textContent = h ? 'घटाया' : 'OUT';
   const it = document.getElementById('item-type');
-  it.options[0].text = h ? 'अंडा — पीस' : 'Egg — Per Piece';
-  it.options[1].text = h ? 'ट्रे — 30 अंडे' : 'Tray — 30 eggs';
-  it.options[2].text = h ? 'बॉक्स — 7 ट्रे / 210 अंडे' : 'Box — 7 trays / 210 eggs';
+  it.options[0].text = h ? 'अंडा' : 'Egg';
+  it.options[1].text = h ? 'ट्रे' : 'Tray';
+  it.options[2].text = h ? 'बॉक्स' : 'Box';
   const ou = document.getElementById('order-udhar');
   if (ou && ou.options.length >= 4) {
     ou.options[0].text = h ? 'नकद' : 'Cash';
@@ -37,6 +37,36 @@ function applyLang() {
     eou.options[2].text = h ? 'नकद + ऑनलाइन' : 'Cash + Online';
     eou.options[3].text = h ? 'उधार' : 'Udhar';
   }
+  const spm = document.getElementById('settle-pay-mode');
+  if (spm && spm.options.length >= 3) {
+    spm.options[0].text = h ? 'नकद' : 'Cash';
+    spm.options[1].text = h ? 'ऑनलाइन' : 'Online';
+    spm.options[2].text = h ? 'नकद + ऑनलाइन' : 'Cash + Online';
+  }
+  ['ps-pay-mode', 'edps-pay-mode'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el && el.options.length >= 5) {
+      el.options[0].text = h ? 'नकद' : 'Cash';
+      el.options[1].text = h ? 'ऑनलाइन' : 'Online';
+      el.options[2].text = h ? 'नकद + ऑनलाइन' : 'Cash + Online';
+      el.options[3].text = h ? 'उधार' : 'Udhar';
+      el.options[4].text = h ? 'नकद / ऑनलाइन + उधार' : 'Cash / Online + Udhar';
+    }
+  });
+  const pssm = document.getElementById('ps-settle-mode');
+  if (pssm && pssm.options.length >= 3) {
+    pssm.options[0].text = h ? 'नकद' : 'Cash';
+    pssm.options[1].text = h ? 'ऑनलाइन' : 'Online';
+    pssm.options[2].text = h ? 'नकद + ऑनलाइन' : 'Cash + Online';
+  }
+  ['ps-type', 'edps-type', 'cp-type', 'edcp-type'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el && el.options.length >= 3) {
+      el.options[0].text = h ? 'बॉक्स' : 'Box';
+      el.options[1].text = h ? 'ट्रे' : 'Tray';
+      el.options[2].text = h ? 'अंडा' : 'Egg';
+    }
+  });
 }
 function toggleLang() {
   lang = lang === 'en' ? 'hi' : 'en';
@@ -53,6 +83,7 @@ function toggleLang() {
   if (typeof renderStockLog === 'function') renderStockLog();
   if (typeof renderReport === 'function') renderReport();
   if (typeof renderCustPage === 'function') renderCustPage();
+  if (typeof renderPartySales === 'function') renderPartySales();
   if (typeof renderUdhar === 'function') renderUdhar();
   if (typeof renderStock === 'function') renderStock();
   if (typeof updateAccountUI === 'function') updateAccountUI();

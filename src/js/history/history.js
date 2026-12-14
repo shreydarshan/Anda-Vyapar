@@ -140,8 +140,8 @@ function renderHist(){
     fl=fl.filter(o=>(o.cname||'').toLowerCase().includes(q)||(o.cphone||'').includes(q)||String(o.id).includes(q));
   }
   const amtMinEl=document.getElementById('f-amt-min'), amtMaxEl=document.getElementById('f-amt-max');
-  let amtMin=amtMinEl?parseFloat(amtMinEl.value):NaN;
-  let amtMax=amtMaxEl?parseFloat(amtMaxEl.value):NaN;
+  let amtMin=amtMinEl?parseNumField(amtMinEl.value):NaN;
+  let amtMax=amtMaxEl?parseNumField(amtMaxEl.value):NaN;
   // Defensive bound (spec section 3/6) — a filter value is never
   // stored, so this can't corrupt data, but clamping keeps it inside
   // the same safe numeric range as everything else rather than
@@ -181,9 +181,9 @@ function renderHist(){
     ?`<tr><td colspan="8" style="text-align:center;padding:1.5rem;color:var(--t3)">${lang==='hi'?'कोई ऑर्डर नहीं मिला':'No orders match filter'}</td></tr>`
     :pageItems.map(o=>{
       const bd=o.boxes!==undefined?o:eggBD(o.totalEggs);
-      const sum=o.items.map(it=>it.qty+' '+tName(it.type)).join(', ');
+      const sum=o.items.map(it=>formatIndianNumber(it.qty)+' '+tName(it.type)).join(', ');
       const sb=formatOrderPayBadge(o,false);
-      const bpArr=[];if(bd.boxes)bpArr.push('<strong>'+bd.boxes+'</strong> box');if(bd.trays)bpArr.push('<strong>'+bd.trays+'</strong> tray');if(bd.pieces)bpArr.push('<strong>'+bd.pieces+'</strong> pcs');
+      const bpArr=[];if(bd.boxes)bpArr.push('<strong>'+formatIndianNumber(bd.boxes)+'</strong> box');if(bd.trays)bpArr.push('<strong>'+formatIndianNumber(bd.trays)+'</strong> tray');if(bd.pieces)bpArr.push('<strong>'+formatIndianNumber(bd.pieces)+'</strong> pcs');
       const hasHist=Array.isArray(o.editHistory)&&o.editHistory.length;
       const editedBadge=hasHist?` <span class="badge" style="background:var(--s2);color:var(--t2);cursor:pointer" title="${lang==='hi'?'बदलाव देखने के लिए क्लिक करें':'Click to view changes'}" onclick="toggleOrderHistory(${o.id})">✎ ${lang==='hi'?'संपादित':'Edited'}</span>`:'';
       const expanded=_expandedHistOrders.has(o.id);

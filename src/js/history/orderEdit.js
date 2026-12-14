@@ -72,8 +72,8 @@ function openEditOrder(id) {
   document.getElementById('edord-cphone').disabled = edCtx.blocked;
   const edCash = document.getElementById('edord-pay-cash');
   const edOnline = document.getElementById('edord-pay-online');
-  if (edCash) { edCash.value = payMode === 'split' ? pa.cash : ''; edCash.disabled = edCtx.blocked; }
-  if (edOnline) { edOnline.value = payMode === 'split' ? pa.online : ''; edOnline.disabled = edCtx.blocked; }
+  if (edCash) { setCommaInputVal(edCash, payMode === 'split' ? pa.cash : ''); edCash.disabled = edCtx.blocked; }
+  if (edOnline) { setCommaInputVal(edOnline, payMode === 'split' ? pa.online : ''); edOnline.disabled = edCtx.blocked; }
   const warn = document.getElementById('edord-blocked-warn');
   if (warn) warn.style.display = edCtx.blocked ? 'block' : 'none';
   if (warn) warn.textContent = edCtx.blockedReason;
@@ -113,7 +113,7 @@ function edRemainingStock() {
 function edAddItem() {
   if (!edCtx || edCtx.blocked) return;
   const t = document.getElementById('edord-type').value;
-  const q = parseInt(document.getElementById('edord-qty').value);
+  const q = parseInt(String(document.getElementById('edord-qty').value || '').replace(/,/g, ''), 10);
   if (!rates[t]) { toast(lang === 'hi' ? 'दर सेट नहीं है' : 'Rate not set for this item type', 'te'); return; }
   if (!q || q <= 0) { toast(lang === 'hi' ? 'सही मात्रा डालें' : 'Enter valid quantity', 'te'); return; }
   const eggs = eFor(t, q);
@@ -131,7 +131,7 @@ function edQtyChange(id, val) {
   if (!edCtx) return;
   const it = edCtx.items.find(x => x.id === id);
   if (!it) return;
-  const q = parseInt(val);
+  const q = parseInt(String(val || '').replace(/,/g, ''), 10);
   if (!q || q <= 0) return; // ignore invalid interim typing; user must leave a valid qty to keep the line
   const newEggs = eFor(it.type, q);
   const otherEggs = edCtx.items.filter(x => x.id !== id).reduce((s, x) => s + x.eggs, 0);
@@ -152,7 +152,7 @@ function edRenderItems() {
     ? `<tr><td colspan="5" style="text-align:center;color:var(--t3);padding:.75rem">${lang === 'hi' ? 'कोई आइटम नहीं' : 'No items'}</td></tr>`
     : edCtx.items.map(it => `<tr>
       <td><span class="badge b${it.type}">${tName(it.type)}</span></td>
-      <td style="width:80px"><input type="number" min="1" step="1" value="${it.qty}" ${edCtx.blocked ? 'disabled' : ''} style="height:28px;font-size:12px" onchange="edQtyChange(${it.id},this.value)"/></td>
+      <td style="width:80px"><input type="text" inputmode="numeric" data-comma="int" value="${formatIndianNumber(it.qty)}" ${edCtx.blocked ? 'disabled' : ''} style="height:28px;font-size:12px" onchange="edQtyChange(${it.id},this.value)"/></td>
       <td style="color:var(--t2)">${formatIndianCurrency(it.ur)}</td>
       <td style="font-weight:700;color:var(--acc)">${formatIndianCurrency(it.amt)}</td>
       <td>${edCtx.blocked ? '' : `<button class="ib ib-red" onclick="edRmItem(${it.id})">✕</button>`}</td>

@@ -10,18 +10,29 @@
    builds that have no native pipeline at all — never as a fallback
    from a failed Electron print.
    ============================================================ */
-function openSlipModal(o){
-  const layout = PrintLayout.current();
-  const html = wrapReceiptHtml(buildReceiptBody(o, layout), layout, 'Bill #' + o.id);
+let _slipAutoCloseTimer = null;
+
+function clearSlipAutoClose() {
+  if (_slipAutoCloseTimer) {
+    clearTimeout(_slipAutoCloseTimer);
+    _slipAutoCloseTimer = null;
+  }
+}
+
+function scheduleSlipAutoClose(delayMs = 6000) {
+  clearSlipAutoClose();
+  _slipAutoCloseTimer = setTimeout(() => {
+    _slipAutoCloseTimer = null;
+    const modal = document.getElementById('slip-modal');
+    if (modal && modal.style.display === 'flex') closeSlip();
+  }, delayMs);
+}
+
+function showSlipFrame(html) {
+  clearSlipAutoClose();
   const frame = document.getElementById('modal-slip');
   frame.style.height = '200px'; // reset to a small baseline before measuring, so a shorter new receipt doesn't inherit a taller previous one's height
   frame.srcdoc = html; // same document the printer receives — preview can never diverge from print
-  // Receipt height must be driven by actual content, not a large
-  // fixed minimum — a short 2-3 item bill was leaving a big blank
-  // area below "Thank you" inside a tall fixed-height iframe. Iframes
-  // don't auto-size to their content by default, so measure the real
-  // rendered height once the srcdoc has loaded and set the iframe to
-  // match, plus a small safety margin.
   frame.onload = () => {
     try {
       const doc = frame.contentDocument;
@@ -32,6 +43,22 @@ function openSlipModal(o){
     }
   };
   document.getElementById('slip-modal').style.display='flex';
+}
+
+function openSlipModal(o){
+  curSlipPartySale = null;
+  curSlipOrder = o;
+  const layout = PrintLayout.current();
+  const html = wrapReceiptHtml(buildReceiptBody(o, layout), layout, 'Bill #' + o.id, true, false);
+  showSlipFrame(html);
+}
+
+function openPartySlipModal(s){
+  curSlipOrder = null;
+  curSlipPartySale = s;
+  const layout = PrintLayout.current();
+  const html = wrapReceiptHtml(buildPartyReceiptBody(s, layout), layout, 'Party - ' + s.partyName, true, true);
+  showSlipFrame(html);
 }
 
 // Called right after a bill is saved locally (spec: save first, print
@@ -54,19 +81,75 @@ async function handleBillPrinting(o){
       ? 'बिल सेव हुआ। प्रिंटर उपलब्ध नहीं — मैन्युअल प्रिंट करें।'
       : 'Bill saved. Printer unavailable — use Print when ready.', 'ti');
   }
+  scheduleSlipAutoClose(6000);
 }
-function closeSlip(){document.getElementById('slip-modal').style.display='none';}
+
+async function handlePartySalePrinting(s){
+  openPartySlipModal(s);
+  const ready = shop.showPrintDialog ? true : await PrinterSettings.isReady();
+  if(ready){
+    await printModalSlip();
+  } else {
+    toast(lang==='hi'
+      ? 'पार्टी बिक्री सेव हुई। प्रिंटर उपलब्ध नहीं — मैन्युअल प्रिंट करें।'
+      : 'Party sale saved. Printer unavailable — use Print when ready.', 'ti');
+  }
+}
+
+function closeSlip(){
+  clearSlipAutoClose();
+  document.getElementById('slip-modal').style.display='none';
+  const ordPage = document.getElementById('page-orders');
+  if (ordPage && ordPage.classList.contains('active') && typeof BillingKeyboardFlow !== 'undefined') {
+    BillingKeyboardFlow.focusItemType();
+    return;
+  }
+  const partyPage = document.getElementById('page-party');
+  if (partyPage && partyPage.classList.contains('active')) {
+    const psName = document.getElementById('ps-name');
+    if (psName) psName.focus();
+  }
+}
 
 // ── THE ONLY RECEIPT LAYOUT IN THIS APP ──────────────────────────────
 // Shared by the on-screen preview, real thermal printing, and the
 // Test Print calibration page, so they can never look different.
-function wrapReceiptHtml(bodyHtml, layout, title) {
+function wrapReceiptHtml(bodyHtml, layout, title, isPreview, isParty) {
   const pw = layout.paperWidthMm, cw = layout.printableWidthMm, lm = layout.leftMarginMm;
   const sideMargin = (pw - cw) / 2 + lm;
+  const bodyCss = isPreview
+    ? `width:100%;display:flex;justify-content:center`
+    : `width:${pw}mm`;
+  const receiptCss = isPreview
+    ? `width:${cw}mm;max-width:100%;margin:0 auto;padding:2mm 2mm 3mm`
+    : `width:${cw}mm;margin-left:${sideMargin}mm;padding:2mm 0 3mm`;
+  const partyCss = isParty ? `
+.party-receipt{padding:5mm 0 12mm;font-size:13.5px;line-height:1.55}
+.party-receipt .shop{font-size:16.5px;letter-spacing:.4px}
+.party-receipt .meta{font-size:11.5px;margin-top:2px}
+.party-receipt .slip-tag{text-align:center;font-size:11px;font-weight:700;letter-spacing:1.2px;text-transform:uppercase;margin:5px 0 3px;padding:2px 0;border-top:1px solid #000;border-bottom:1px solid #000}
+.party-receipt .hr{margin:7px 0}
+.party-receipt .hr-solid{border-top:1.5px solid #000;margin:6px 0}
+.party-receipt .kv{font-size:12.5px;margin:3px 0}
+.party-receipt .party-name{border:1.5px solid #000;padding:5px 8px;text-align:center;font-size:17px;font-weight:800;letter-spacing:.4px;margin:6px 0}
+.party-receipt .party-name-lbl{font-size:10px;font-weight:700;letter-spacing:1px;display:block;margin-bottom:1px}
+.party-receipt table{font-size:13px;margin-top:4px}
+.party-receipt th{font-size:10.5px;padding:4px 0;border-bottom:1.5px solid #000}
+.party-receipt td{padding:6px 0}
+.party-receipt th.c-item,.party-receipt td.c-item{width:20%;text-align:left}
+.party-receipt th.c-qty,.party-receipt td.c-qty{width:18%;text-align:left;padding-left:4px}
+.party-receipt th.c-rate,.party-receipt td.c-rate{width:22%;text-align:right;white-space:nowrap}
+.party-receipt th.c-amt,.party-receipt td.c-amt{width:40%;text-align:right;white-space:nowrap}
+.party-receipt .tot{font-size:16.5px;margin:5px 0}
+.party-receipt .pay-box{border:1px dashed #000;padding:5px 7px;margin:6px 0}
+.party-receipt .pay-title{font-size:10.5px;font-weight:800;letter-spacing:.8px;margin-bottom:3px;border-bottom:1px solid #000;padding-bottom:2px}
+.party-receipt .sign-row{display:flex;justify-content:space-between;font-size:11px;margin-top:14px;padding-top:14px;border-top:1px dotted #000}
+.party-receipt .foot{font-size:12px;margin-top:10px;font-weight:600}
+` : '';
   return `<!DOCTYPE html><html><head><title>${title || 'Receipt'}</title><style>
 *{box-sizing:border-box;margin:0;padding:0}
-html,body{background:#fff;color:#000;font-family:'Segoe UI',Arial,sans-serif;width:${pw}mm}
-.receipt{width:${cw}mm;margin-left:${sideMargin}mm;padding:2mm 0 3mm;font-size:12px;line-height:1.4}
+html,body{background:#fff;color:#000;font-family:'Segoe UI',Arial,sans-serif;${bodyCss}}
+.receipt{${receiptCss};font-size:12px;line-height:1.4}
 .center{text-align:center}
 .bold{font-weight:700}
 .shop{font-size:14px;font-weight:800;text-align:center;letter-spacing:.2px}
@@ -80,9 +163,9 @@ td{padding:2px 0;vertical-align:top;word-break:break-word}
 .tot{display:flex;justify-content:space-between;font-weight:800;font-size:14.5px;margin-top:2px}
 .mono{font-family:'Courier New',monospace;font-size:11px;text-align:center;letter-spacing:.5px}
 .foot{text-align:center;font-size:10.5px;margin-top:5px}
-@page{size:${pw}mm auto;margin:0}
+${partyCss}@page{size:${pw}mm auto;margin:0}
 @media print{ html,body{width:${pw}mm;margin:0} }
-</style></head><body><div class="receipt">${bodyHtml}</div></body></html>`;
+</style></head><body><div class="receipt${isParty ? ' party-receipt' : ''}">${bodyHtml}</div></body></html>`;
 }
 
 // Only fields that actually have values, dynamically shrinks to
@@ -105,7 +188,7 @@ function buildReceiptBody(o, layout) {
   const itemRows = o.items.map(it => `<tr>
     <td>${tName(it.type)}</td>
     <td class="r">${formatIndianNumber(it.qty)}</td>
-    <td class="r">${formatIndianNumber(it.ur, 0)}</td>
+    <td class="r">${trimTrailingZeros(formatIndianNumber(it.ur, 2))}</td>
     <td class="r bold">${formatIndianNumber(it.amt, 2)}</td>
   </tr>`).join('');
   const table = `<table>
@@ -137,10 +220,75 @@ function buildReceiptBody(o, layout) {
     + `<div class="foot">Thank you</div>`;
 }
 
+function buildPartyReceiptBody(s, layout) {
+  const header = (shop.name ? `<div class="shop">${shop.name}</div>` : '')
+    + (shop.phone ? `<div class="meta">Ph: ${shop.phone}</div>` : '')
+    + (shop.addr ? `<div class="meta">${shop.addr}</div>` : '');
+
+  const slipTag = `<div class="slip-tag">PARTY BILL / DISPATCH SLIP</div>`;
+  const partyBanner = `<div class="party-name"><span class="party-name-lbl">PARTY NAME</span>${s.partyName}</div>`;
+  const metaRows = `<div class="kv"><span>Date</span><span class="bold">${s.ts}</span></div>`
+    + (s.phone ? `<div class="kv"><span>Phone</span><span class="bold">${s.phone}</span></div>` : '')
+    + (s.vehicleNo ? `<div class="kv"><span>Vehicle No.</span><span class="bold">${s.vehicleNo}</span></div>` : '');
+
+  const unitLabel = s.type === 'box' ? 'Box' : s.type === 'tray' ? 'Tray' : 'Egg';
+  const rateFormatted = trimTrailingZeros(formatIndianNumber(s.ratePerEgg, 2));
+  const table = `<table>
+    <thead><tr>
+      <th class="c-item">ITEM</th>
+      <th class="c-qty">QTY</th>
+      <th class="c-rate">RATE</th>
+      <th class="c-amt">AMOUNT</th>
+    </tr></thead>
+    <tbody><tr>
+      <td class="c-item bold">${unitLabel}</td>
+      <td class="c-qty bold">${formatIndianNumber(s.qty)}</td>
+      <td class="c-rate">${rateFormatted}</td>
+      <td class="c-amt bold">${formatIndianNumber(s.totalAmt, 2)}</td>
+    </tr></tbody>
+  </table>`;
+
+  const cashAmt = safeNum(s.cashAmt);
+  const onlineAmt = safeNum(s.onlineAmt);
+  const udharAmt = safeNum(s.udharAmt);
+  const payRows = [];
+  if (cashAmt > 0) payRows.push(`<div class="kv"><span>Cash Paid</span><span class="bold">${formatIndianCurrency(cashAmt)}</span></div>`);
+  if (onlineAmt > 0) payRows.push(`<div class="kv"><span>Online Paid</span><span class="bold">${formatIndianCurrency(onlineAmt)}</span></div>`);
+  if (udharAmt > 0) payRows.push(`<div class="kv bold"><span>Udhar (Pending)</span><span>${formatIndianCurrency(udharAmt)}</span></div>`);
+  if (!payRows.length) payRows.push(`<div class="kv"><span>Cash Paid</span><span class="bold">${formatIndianCurrency(s.totalAmt)}</span></div>`);
+
+  const statusText = udharAmt > 0
+    ? (cashAmt > 0 || onlineAmt > 0 ? 'PARTIAL PAYMENT (UDHAR)' : 'UDHAR (PENDING)')
+    : 'PAID IN FULL';
+
+  const payBox = `<div class="pay-box">
+    <div class="pay-title">PAYMENT DETAILS</div>
+    ${payRows.join('')}
+    <div class="hr"></div>
+    <div class="kv bold"><span>Status</span><span>${statusText}</span></div>
+  </div>`;
+
+  return header
+    + slipTag
+    + partyBanner
+    + metaRows
+    + `<div class="hr-solid"></div>`
+    + table
+    + `<div class="hr-solid"></div>`
+    + `<div class="tot"><span>TOTAL</span><span>${formatIndianCurrency(s.totalAmt)}</span></div>`
+    + payBox
+    + `<div class="sign-row"><span>Receiver Sign</span><span>Auth. Sign</span></div>`
+    + `<div class="foot">Thank you for your business!</div>`;
+}
+
 function printModalSlip(){
-  const o=curSlipOrder;if(!o)return Promise.resolve(false);
   const layout = PrintLayout.current();
-  const html = wrapReceiptHtml(buildReceiptBody(o, layout), layout, 'Bill #' + o.id);
+  if (curSlipPartySale) {
+    const html = wrapReceiptHtml(buildPartyReceiptBody(curSlipPartySale, layout), layout, 'Party - ' + curSlipPartySale.partyName, false, true);
+    return doPrint(html);
+  }
+  const o=curSlipOrder;if(!o)return Promise.resolve(false);
+  const html = wrapReceiptHtml(buildReceiptBody(o, layout), layout, 'Bill #' + o.id, false, false);
   return doPrint(html);
 }
 

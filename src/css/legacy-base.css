@@ -91,7 +91,7 @@ select{cursor:pointer}
 .phdr h2{font-family:'Baloo 2',cursive;font-size:21px;font-weight:800;color:var(--t1)}
 .phdr p{font-size:12px;color:var(--t2);margin-top:2px}
 
-.badge{display:inline-flex;align-items:center;font-size:11px;font-weight:700;padding:2px 8px;border-radius:20px;font-family:'Baloo 2',cursive}
+.badge{display:inline-flex;align-items:center;font-size:12px;font-weight:700;padding:3px 9px;border-radius:20px;font-family:'Baloo 2',cursive}
 .bpiece{background:var(--bbg);color:var(--blu)}.btray{background:var(--gbg);color:var(--grn)}.bbox{background:var(--ambg);color:var(--amb)}
 .bpaid{background:var(--gbg);color:var(--grn)}.bpend{background:var(--rbg);color:var(--red)}.budhar{background:var(--pbg);color:var(--pur)}
 

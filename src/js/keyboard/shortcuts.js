@@ -19,6 +19,8 @@ const KeyboardShortcuts = (function () {
     // registered here explicitly, since this list is the only thing
     // Escape actually checks.
     if (document.getElementById('edord-modal').style.display === 'flex') { closeEditOrder(); return true; }
+    if (document.getElementById('edps-modal') && document.getElementById('edps-modal').style.display === 'flex') { closeEditPartySale(); return true; }
+    if (document.getElementById('ps-settle-modal') && document.getElementById('ps-settle-modal').style.display === 'flex') { closePartySettleModal(); return true; }
     if (document.getElementById('eduh-modal').style.display === 'flex') { closeEditUdharEntry(); return true; }
     if (document.getElementById('edcp-modal').style.display === 'flex') { closeEditCustEntry(); return true; }
     if (document.getElementById('edsl-modal').style.display === 'flex') { closeEditStockLogEntry(); return true; }

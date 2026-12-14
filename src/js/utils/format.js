@@ -25,6 +25,11 @@ function localIsoDate(d) {
   return `${y}-${m}-${day}`;
 }
 function isoToday() { return localIsoDate(); }
+function formatDisplayDate(isoStr) {
+  if (!isoStr || typeof isoStr !== 'string') return 'Unknown';
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoStr);
+  return m ? `${m[3]}-${m[2]}-${m[1]}` : isoStr;
+}
 
 // Verifies an ISO yyyy-mm-dd string is a REAL calendar date — not
 // just well-formed. V21 stability fix: native <input type="date">
@@ -179,6 +184,80 @@ function formatOrderPayBadge(o, compact) {
   return `<span class="${compact ? '' : 'badge'}" style="background:var(--s2);color:var(--t2);${pad}">${formatOrderPayLabel(o)}</span>`;
 }
 
+function parseNumField(raw) {
+  if (raw === '' || raw === null || raw === undefined) return NaN;
+  const cleaned = String(raw).replace(/,/g, '').trim();
+  if (!cleaned) return NaN;
+  return parseFloat(cleaned);
+}
+
+function formatInputWithIndianCommas(raw, allowDecimal) {
+  let s = String(raw == null ? '' : raw).replace(/,/g, '');
+  if (allowDecimal) {
+    s = s.replace(/[^0-9.]/g, '');
+    const dotIdx = s.indexOf('.');
+    if (dotIdx !== -1) {
+      s = s.slice(0, dotIdx + 1) + s.slice(dotIdx + 1).replace(/\./g, '');
+    }
+  } else {
+    s = s.replace(/[^0-9]/g, '');
+  }
+  if (!s) return '';
+  const parts = s.split('.');
+  let intPart = parts[0];
+  if (intPart.length > 1) intPart = intPart.replace(/^0+/, '') || '0';
+  let formattedInt = intPart;
+  if (intPart.length > 3) {
+    const lastThree = intPart.slice(-3);
+    const other = intPart.slice(0, -3);
+    formattedInt = other.replace(/\B(?=(\d{2})+(?!\d))/g, ',') + ',' + lastThree;
+  }
+  if (allowDecimal && parts.length > 1) {
+    return formattedInt + '.' + parts[1];
+  }
+  return formattedInt;
+}
+
+function setCommaInputVal(idOrEl, val) {
+  const el = typeof idOrEl === 'string' ? document.getElementById(idOrEl) : idOrEl;
+  if (!el) return;
+  if (val === '' || val === null || val === undefined) { el.value = ''; return; }
+  const mode = el.getAttribute('data-comma');
+  if (mode) {
+    el.value = formatInputWithIndianCommas(String(val), mode === 'dec');
+  } else {
+    el.value = String(val);
+  }
+}
+
+function initCommaInputs() {
+  if (typeof document === 'undefined' || document._commaInputsBound) return;
+  document._commaInputsBound = true;
+  document.addEventListener('input', (e) => {
+    const el = e.target;
+    if (!el || !el.getAttribute) return;
+    const mode = el.getAttribute('data-comma');
+    if (!mode) return;
+    const allowDec = mode === 'dec';
+    const prev = el.value;
+    const selStart = typeof el.selectionStart === 'number' ? el.selectionStart : prev.length;
+    const meaningfulRe = allowDec ? /[0-9.]/ : /[0-9]/;
+    let meaningfulBefore = 0;
+    for (let i = 0; i < selStart && i < prev.length; i++) {
+      if (meaningfulRe.test(prev[i])) meaningfulBefore++;
+    }
+    const formatted = formatInputWithIndianCommas(prev, allowDec);
+    if (formatted === prev) return;
+    el.value = formatted;
+    let newPos = 0, seen = 0;
+    while (newPos < formatted.length && seen < meaningfulBefore) {
+      if (meaningfulRe.test(formatted[newPos])) seen++;
+      newPos++;
+    }
+    try { el.setSelectionRange(newPos, newPos); } catch (_) {}
+  }, true);
+}
+
 function syncSplitPayInputs(source, total, cashId, onlineId, statusId) {
   const cashEl = document.getElementById(cashId);
   const onlineEl = document.getElementById(onlineId);
@@ -186,14 +265,14 @@ function syncSplitPayInputs(source, total, cashId, onlineId, statusId) {
   if (!cashEl || !onlineEl || !statusEl) return;
   const tot = +(Number(total) || 0).toFixed(2);
   if (source === 'cash' && tot > 0 && cashEl.value !== '') {
-    const cv = parseFloat(cashEl.value);
+    const cv = parseNumField(cashEl.value);
     if (Number.isFinite(cv) && cv >= 0 && cv <= tot) {
-      onlineEl.value = +(tot - cv).toFixed(2);
+      setCommaInputVal(onlineEl, +(tot - cv).toFixed(2));
     }
   } else if (source === 'online' && tot > 0 && onlineEl.value !== '') {
-    const ov = parseFloat(onlineEl.value);
+    const ov = parseNumField(onlineEl.value);
     if (Number.isFinite(ov) && ov >= 0 && ov <= tot) {
-      cashEl.value = +(tot - ov).toFixed(2);
+      setCommaInputVal(cashEl, +(tot - ov).toFixed(2));
     }
   }
   if (!(tot > 0)) {
@@ -201,8 +280,8 @@ function syncSplitPayInputs(source, total, cashId, onlineId, statusId) {
     statusEl.textContent = lang === 'hi' ? 'आइटम जोड़ें' : 'Add items to see total';
     return;
   }
-  const c = cashEl.value === '' ? NaN : parseFloat(cashEl.value);
-  const o = onlineEl.value === '' ? NaN : parseFloat(onlineEl.value);
+  const c = cashEl.value === '' ? NaN : parseNumField(cashEl.value);
+  const o = onlineEl.value === '' ? NaN : parseNumField(onlineEl.value);
   if (!Number.isFinite(c) || !Number.isFinite(o)) {
     statusEl.style.color = 'var(--t2)';
     statusEl.textContent = (lang === 'hi' ? 'कुल बिल: ' : 'Bill total: ') + formatIndianCurrency(tot);
@@ -230,8 +309,8 @@ function resolveOrderPayment(modeVal, totalAmt, cashId, onlineId) {
   if (modeVal === 'split') {
     const cashEl = document.getElementById(cashId);
     const onlineEl = document.getElementById(onlineId);
-    const c = parseFloat(cashEl ? cashEl.value : '');
-    const o = parseFloat(onlineEl ? onlineEl.value : '');
+    const c = parseNumField(cashEl ? cashEl.value : '');
+    const o = parseNumField(onlineEl ? onlineEl.value : '');
     if (!Number.isFinite(c) || !Number.isFinite(o) || c < 0 || o < 0) {
       return { ok: false, error: lang === 'hi' ? 'नकद और ऑनलाइन दोनों की सही राशि डालें' : 'Enter valid Cash and Online amounts' };
     }
@@ -257,6 +336,40 @@ function sanitizeOrders(arr) {
   return arr.map(sanitizeOrder).filter(Boolean);
 }
 
+function sanitizePartySales(arr) {
+  if (!Array.isArray(arr)) return [];
+  return arr.filter(x => x && typeof x === 'object').map((s, idx) => {
+    const type = (s.type === 'tray' || s.type === 'box') ? s.type : 'piece';
+    const qty = safeNum(s.qty);
+    const ratePerEgg = safeNum(s.ratePerEgg);
+    const eggs = Number.isFinite(Number(s.eggs)) ? safeNum(s.eggs) : eFor(type, qty);
+    const bd = eggBD(eggs);
+    const totalAmt = Number.isFinite(Number(s.totalAmt)) ? safeNum(s.totalAmt) : +(eggs * ratePerEgg).toFixed(2);
+    const validModes = ['cash', 'online', 'split', 'udhar', 'udhar_split'];
+    const mode = validModes.includes(s.paymentMode) ? s.paymentMode : 'cash';
+    const cashAmt = mode === 'cash' ? totalAmt : (mode === 'split' || mode === 'udhar_split') ? safeNum(s.cashAmt) : 0;
+    const onlineAmt = mode === 'online' ? totalAmt : (mode === 'split' || mode === 'udhar_split') ? safeNum(s.onlineAmt) : 0;
+    const udharAmt = mode === 'udhar' ? totalAmt : mode === 'udhar_split' ? (Number.isFinite(Number(s.udharAmt)) ? safeNum(s.udharAmt) : Math.max(0, +(totalAmt - cashAmt - onlineAmt).toFixed(2))) : 0;
+    return {
+      id: safeNum(s.id) || (Date.now() + idx),
+      partyName: (typeof s.partyName === 'string' && s.partyName.trim()) ? s.partyName.trim() : 'Party',
+      phone: typeof s.phone === 'string' ? s.phone : '',
+      vehicleNo: typeof s.vehicleNo === 'string' ? s.vehicleNo : '',
+      type, qty, ratePerEgg, eggs,
+      boxes: Number.isFinite(Number(s.boxes)) ? safeNum(s.boxes) : bd.boxes,
+      trays: Number.isFinite(Number(s.trays)) ? safeNum(s.trays) : bd.trays,
+      pieces: Number.isFinite(Number(s.pieces)) ? safeNum(s.pieces) : bd.pieces,
+      totalAmt,
+      paymentMode: mode,
+      cashAmt,
+      onlineAmt,
+      udharAmt,
+      ts: (typeof s.ts === 'string' && s.ts) ? s.ts : nowStr(),
+      isoDate: (typeof s.isoDate === 'string' && s.isoDate) ? s.isoDate : isoToday()
+    };
+  });
+}
+
 // Same problem class as orders: a single udhar entry/settlement missing
 // `amt`, or a customer record missing `entries`/`settlements` arrays,
 // would throw inside renderUdhar() (e.g. `e.amt.toFixed(2)` on
@@ -270,6 +383,7 @@ function sanitizeUdhar(obj) {
     const u = obj[name] || {};
     const entries = (Array.isArray(u.entries) ? u.entries : []).map(e => ({
       orderId: e && e.orderId != null ? safeNum(e.orderId) : null,
+      partySaleId: e && e.partySaleId != null ? safeNum(e.partySaleId) : null,
       amt: safeNum(e && e.amt),
       itemDesc: (e && typeof e.itemDesc === 'string') ? e.itemDesc : '',
       boxes: safeNum(e && e.boxes), trays: safeNum(e && e.trays), pieces: safeNum(e && e.pieces),
@@ -277,11 +391,20 @@ function sanitizeUdhar(obj) {
       ts: (e && typeof e.ts === 'string' && e.ts) ? e.ts : nowStr(),
       settled: !!(e && e.settled)
     }));
-    const settlements = (Array.isArray(u.settlements) ? u.settlements : []).map(s => ({
-      amt: safeNum(s && s.amt),
-      ts: (s && typeof s.ts === 'string' && s.ts) ? s.ts : nowStr(),
-      isoDate: (s && typeof s.isoDate === 'string' && s.isoDate) ? s.isoDate : isoToday()
-    }));
+    const settlements = (Array.isArray(u.settlements) ? u.settlements : []).map(s => {
+      const amt = safeNum(s && s.amt);
+      const mode = (s && (s.paymentMode === 'online' || s.paymentMode === 'split')) ? s.paymentMode : 'cash';
+      const cashAmt = mode === 'cash' ? amt : mode === 'split' ? safeNum(s && s.cashAmt) : 0;
+      const onlineAmt = mode === 'online' ? amt : mode === 'split' ? safeNum(s && s.onlineAmt) : 0;
+      return {
+        amt,
+        paymentMode: mode,
+        cashAmt,
+        onlineAmt,
+        ts: (s && typeof s.ts === 'string' && s.ts) ? s.ts : nowStr(),
+        isoDate: (s && typeof s.isoDate === 'string' && s.isoDate) ? s.isoDate : isoToday()
+      };
+    });
     const paid = settlements.reduce((s, p) => s + p.amt, 0);
     const owed = entries.reduce((s, e) => s + e.amt, 0);
     out[name] = { entries, settlements, total: Number.isFinite(Number(u.total)) ? safeNum(u.total) : Math.max(0, +(owed - paid).toFixed(2)) };
@@ -379,7 +502,9 @@ const MAX_SAFE_AMOUNT = 999999999999; // ~1 lakh crore
 // rather than silently clamping or rounding it away.
 function validQtyField(raw) {
   if (raw === '' || raw === null || raw === undefined) return 0; // blank field = "not entered", not an error
-  const n = Number(raw);
+  const cleaned = String(raw).replace(/,/g, '').trim();
+  if (cleaned === '') return 0;
+  const n = Number(cleaned);
   if (!Number.isFinite(n)) return null; // NaN / Infinity / -Infinity
   if (n < 0) return null;
   if (n > MAX_QTY_PER_FIELD) return null;

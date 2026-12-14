@@ -15,9 +15,10 @@ function refreshOrdTypeRates() {
   const rTray = document.getElementById('ord-rate-tray');
   const rBox = document.getElementById('ord-rate-box');
   const rPiece = document.getElementById('ord-rate-piece');
-  if (rTray) rTray.textContent = rates.tray ? '₹' + rates.tray + '/tray' : '30 eggs';
-  if (rBox) rBox.textContent = rates.box ? '₹' + rates.box + '/box' : '210 eggs';
-  if (rPiece) rPiece.textContent = rates.piece ? '₹' + rates.piece + '/egg' : '1 egg';
+  if (rTray) rTray.textContent = rates.tray ? '₹' + trimTrailingZeros(formatIndianNumber(rates.tray, 2)) + '/tray' : '—';
+  if (rBox) rBox.textContent = rates.box ? '₹' + trimTrailingZeros(formatIndianNumber(rates.box, 2)) + '/box' : '—';
+  if (rPiece) rPiece.textContent = rates.piece ? '₹' + trimTrailingZeros(formatIndianNumber(rates.piece, 2)) + '/egg' : '—';
+  if (typeof syncQuickOrderRates === 'function') syncQuickOrderRates();
 }
 
 // ── CUSTOMER HISTORY IN ORDER FORM ────────────────────────
@@ -54,10 +55,10 @@ const _debouncedCustHistory = debounce(() => {
   const last = custOrders[0];
   if (last) {
     document.getElementById('chp-last').textContent =
-      last.items.map(it => it.qty + ' ' + tName(it.type)).join(', ') + ' — ' + formatIndianCurrency(last.totalAmt);
+      last.items.map(it => formatIndianNumber(it.qty) + ' ' + tName(it.type)).join(', ') + ' — ' + formatIndianCurrency(last.totalAmt);
   }
   const recent = custOrders.slice(0, 3).map(o =>
-    `<span style="color:var(--t2)">#${o.id} ${o.ts.split(',')[0]} — ${o.items.map(it => it.qty + ' ' + tName(it.type)).join(', ')} — <strong style="color:var(--acc)">${formatIndianCurrency(o.totalAmt)}</strong> <span style="color:${o.paid ? 'var(--grn)' : 'var(--red)'}">${formatOrderPayLabel(o)}</span></span>`
+    `<span style="color:var(--t2)">#${o.id} ${o.ts.split(',')[0]} — ${o.items.map(it => formatIndianNumber(it.qty) + ' ' + tName(it.type)).join(', ')} — <strong style="color:var(--acc)">${formatIndianCurrency(o.totalAmt)}</strong> <span style="color:${o.paid ? 'var(--grn)' : 'var(--red)'}">${formatOrderPayLabel(o)}</span></span>`
   ).join('<br>');
   document.getElementById('chp-recent').innerHTML = recent;
   if (last && last.cphone && !document.getElementById('cphone').value) {
@@ -119,7 +120,7 @@ function calcTotalWithDiscount(items) {
 
 function updatePrev() {
   const t = document.getElementById('item-type').value;
-  const q = parseFloat(document.getElementById('item-qty').value) || 0;
+  const q = parseNumField(document.getElementById('item-qty').value) || 0;
   document.getElementById('nr-warn').style.display = 'none';
   document.getElementById('stock-warn').style.display = 'none';
   const pn0 = document.getElementById('price-note'); if (pn0) pn0.textContent = '';
@@ -200,8 +201,7 @@ function renderDraft() {
   document.getElementById('draft-body').innerHTML = di.map((it, i) => `<tr>
     <td style="color:var(--t3);font-size:11px">${i + 1}</td>
     <td><span class="badge b${it.type}">${tName(it.type)}</span></td>
-    <td>${it.qty}</td>
-    <td style="color:var(--t2)">${it.eggs}</td>
+    <td>${formatIndianNumber(it.qty)}</td>
     <td style="color:var(--t2)">${formatIndianCurrency(it.ur)}</td>
     <td style="font-weight:700;color:var(--acc)">${formatExpandableCurrency(it.amt)}</td>
     <td><button class="ib ib-red" onclick="rmDraft(${it.id})">✕</button></td>
@@ -347,7 +347,7 @@ function placeOrder() {
       deductStock(totalEggs, counter, cn);
       if (isU && cn) {
         if (!udhar[cn]) udhar[cn] = { entries: [], total: 0, settlements: [] };
-        const iDesc = o.items.map(it => it.qty + ' ' + tName(it.type)).join(', ');
+        const iDesc = o.items.map(it => formatIndianNumber(it.qty) + ' ' + tName(it.type)).join(', ');
         udhar[cn].entries.unshift({ orderId: counter, amt: totalAmt, itemDesc: iDesc, boxes: bd.boxes, trays: bd.trays, pieces: bd.pieces, totalEggs, ts: o.ts, settled: false });
         udhar[cn].total += totalAmt;
         updUdharCount(); refreshUdharDatalist();
@@ -364,8 +364,8 @@ function placeOrder() {
     } finally {
       _placingOrder = false;
       if (placeBtn) placeBtn.disabled = false;
-      // Ready for the next order — keyboard-first flow starts fresh.
-      if (typeof BillingKeyboardFlow !== 'undefined') BillingKeyboardFlow.focusCustomerName();
+      // Ready for the next order — pointer returns to item type.
+      if (typeof BillingKeyboardFlow !== 'undefined') BillingKeyboardFlow.focusItemType();
     }
   })();
 }

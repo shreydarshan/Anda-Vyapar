@@ -5,7 +5,7 @@ function calcCpAmt(){
   const t=document.getElementById('cp-type').value;
   const q=validQtyField(document.getElementById('cp-qty').value);
   const rRaw=document.getElementById('cp-rate').value;
-  const r=parseFloat(rRaw);
+  const r=parseNumField(rRaw);
   const el=document.getElementById('cp-preview');
   const det=document.getElementById('cp-preview-detail');
   const warn=document.getElementById('cp-warn');
@@ -33,7 +33,7 @@ function calcCpAmt(){
   const eggs=eFor(t,q); // total eggs
   const total=eggs*r;
   el.innerHTML=formatExpandableCurrency(total);
-  if(det)det.textContent=formatIndianNumber(eggs)+' eggs × '+formatIndianCurrency(r)+' = '+formatIndianCurrency(total);
+  if(det)det.textContent=formatIndianNumber(q)+' '+tName(t)+' @ '+formatIndianCurrency(r)+'/egg = '+formatIndianCurrency(total);
 }
 function addCustPurchase(isCredit){
   const name=document.getElementById('cp-name').value.trim();
@@ -41,7 +41,7 @@ function addCustPurchase(isCredit){
   const type=document.getElementById('cp-type').value;
   const qtyRaw=document.getElementById('cp-qty').value;
   const qty=validQtyField(qtyRaw);
-  const ratePerEgg=parseFloat(document.getElementById('cp-rate').value);
+  const ratePerEgg=parseNumField(document.getElementById('cp-rate').value);
   const warnEl=document.getElementById('cp-warn');
   // Specific, distinct messages for each failure (spec: "specify what
   // are limits and info for what I typed wrong" — the old code showed
@@ -128,7 +128,7 @@ function openCustPayModal(name){
 function closeCustPayModal(){document.getElementById('cust-pay-modal').style.display='none';custPayCtxName='';}
 function onCustPayInput(){
   if(!custPayCtxName)return;
-  const amt=parseFloat(document.getElementById('cust-pay-amt').value)||0;
+  const amt=parseNumField(document.getElementById('cust-pay-amt').value)||0;
   const total=custLedger[custPayCtxName]?.totalOwed||0;
   const el=document.getElementById('cust-pay-remaining');
   if(!amt){el.textContent='';return;}
@@ -140,7 +140,7 @@ function confirmCustPay(){
   if(!custPayCtxName)return;
   const name=custPayCtxName;
   const c=custLedger[name];
-  const amt=parseFloat(document.getElementById('cust-pay-amt').value);
+  const amt=parseNumField(document.getElementById('cust-pay-amt').value);
   if(!amt||amt<=0){toast(lang==='hi'?'राशि डालें':'Enter amount','te');return;}
   if(amt>c.totalOwed+0.001){toast(lang==='hi'?'राशि बकाया से ज्यादा नहीं हो सकती':'Cannot exceed pending amount','te');return;}
   const pay=Math.min(amt,c.totalOwed);
@@ -199,8 +199,8 @@ function openEditCustEntry(name,idx){
   cpEditCtx={name,idx};
   document.getElementById('edcp-name').textContent=name;
   document.getElementById('edcp-type').value=e.type;
-  document.getElementById('edcp-qty').value=e.qty;
-  document.getElementById('edcp-rate').value=e.ratePerEgg||e.rate||0;
+  setCommaInputVal('edcp-qty', e.qty);
+  setCommaInputVal('edcp-rate', e.ratePerEgg||e.rate||0);
   document.getElementById('edcp-credit').value=e.isCredit?'yes':'no';
   document.getElementById('edcp-modal').style.display='flex';
 }
@@ -212,7 +212,7 @@ function saveEditCustEntry(){
   const e=c.entries[idx];
   const type=document.getElementById('edcp-type').value;
   const qty=validQtyField(document.getElementById('edcp-qty').value);
-  const ratePerEgg=parseFloat(document.getElementById('edcp-rate').value);
+  const ratePerEgg=parseNumField(document.getElementById('edcp-rate').value);
   const isCredit=document.getElementById('edcp-credit').value==='yes';
   if(qty===null){toast(lang==='hi'?`मात्रा 1 और ${formatIndianNumber(MAX_QTY_PER_FIELD)} के बीच होनी चाहिए`:`Quantity must be between 1 and ${formatIndianNumber(MAX_QTY_PER_FIELD)}`,'te');return;}
   if(!qty||qty<=0){toast(lang==='hi'?`मात्रा 1 और ${formatIndianNumber(MAX_QTY_PER_FIELD)} के बीच होनी चाहिए`:`Quantity must be between 1 and ${formatIndianNumber(MAX_QTY_PER_FIELD)}`,'te');return;}
@@ -270,6 +270,12 @@ function refreshCpDatalist(){
 // renderCustPage() directly and immediately.
 const onCpSearchInput = debounce(() => renderCustPage(), 200);
 let _expandedCustEntryHist=new Set();
+const _custShownCount={};
+const _custPayShownCount={};
+function showMoreCustEntries(name){_custShownCount[name]=(_custShownCount[name]||5)+5;renderCustPage();}
+function showLessCustEntries(name){delete _custShownCount[name];renderCustPage();}
+function showMoreCustPays(name){_custPayShownCount[name]=(_custPayShownCount[name]||5)+5;renderCustPage();}
+function showLessCustPays(name){delete _custPayShownCount[name];renderCustPage();}
 function toggleCustEntryHistory(name,idx){
   const key=name+':'+idx;
   if(_expandedCustEntryHist.has(key))_expandedCustEntryHist.delete(key);else _expandedCustEntryHist.add(key);
@@ -299,9 +305,11 @@ function renderCustPage(){
     const c=custLedger[name];
     const esc=name.replace(/\\/g,'\\\\').replace(/'/g,"\\'");
 
-    // Purchase entries
-    const entryRows=c.entries.map((e,i)=>{
-      const bpArr=[];if(e.boxes)bpArr.push(e.boxes+' box');if(e.trays)bpArr.push(e.trays+' tray');if(e.pieces)bpArr.push(e.pieces+' pcs');
+    // Purchase entries (up to 5 by default per supplier)
+    const entryLimit=_custShownCount[name]||5;
+    const visibleEntries=c.entries.slice(0,entryLimit);
+    const hasMoreEntries=c.entries.length>entryLimit;
+    const entryRows=visibleEntries.map((e,i)=>{
       const badge=e.paid
         ?`<span class="badge bpaid" style="font-size:10px">${lang==='hi'?'चुकता':'Paid'}</span>`
         :`<span class="badge budhar" style="font-size:10px">${lang==='hi'?'बाकी':'Credit'}</span>`;
@@ -314,8 +322,8 @@ function renderCustPage(){
       </div>`:'';
       return`<div style="padding:7px 0;border-bottom:1px solid var(--bdr);display:flex;gap:8px;align-items:flex-start;flex-wrap:wrap">
         <div style="flex:1;min-width:200px">
-          <div style="font-size:13px;font-weight:600;color:var(--t1)">${e.qty} ${e.type}  ×  ₹${formatIndianNumber(e.ratePerEgg||e.rate||0,2)}/egg  =  <span style="color:var(--acc)">${formatExpandableCurrency(e.amt)}</span>${origShow}</div>
-          <div style="font-size:11px;color:var(--t3);margin-top:2px">${e.eggs} eggs (${bpArr.join('+')||'—'}) &nbsp;|&nbsp; ${e.ts}${editedBadge}</div>
+          <div style="font-size:13px;font-weight:600;color:var(--t1)">${formatIndianNumber(e.qty)} ${tName(e.type)}  ×  ₹${trimTrailingZeros(formatIndianNumber(e.ratePerEgg||e.rate||0,2))}/egg  =  <span style="color:var(--acc)">${formatExpandableCurrency(e.amt)}</span>${origShow}</div>
+          <div style="font-size:11px;color:var(--t3);margin-top:2px">${e.ts}${editedBadge}</div>
           ${histBlock}
         </div>
         <div style="display:flex;gap:5px;align-items:center;flex-shrink:0;flex-wrap:wrap">
@@ -326,13 +334,24 @@ function renderCustPage(){
         </div>
       </div>`;
     }).join('');
+    const moreEntriesBtn=(hasMoreEntries||entryLimit>5)?`<div style="display:flex;gap:8px;justify-content:center;padding-top:8px">
+      ${hasMoreEntries?`<button class="btn bo bsm" onclick="showMoreCustEntries('${esc}')">${lang==='hi'?`और दिखाएं (${c.entries.length-entryLimit} बाकी)`:`Show more (${c.entries.length-entryLimit} more)`}</button>`:''}
+      ${entryLimit>5?`<button class="btn bo bsm" onclick="showLessCustEntries('${esc}')">${lang==='hi'?'कम दिखाएं':'Show less'}</button>`:''}
+    </div>`:'';
 
-    // Payment history log
-    const payRows=(c.payments||[]).map(p=>`
+    // Payment history log (up to 5 by default per supplier)
+    const allPays=c.payments||[];
+    const payLimit=_custPayShownCount[name]||5;
+    const hasMorePays=allPays.length>payLimit;
+    const payRows=allPays.slice(0,payLimit).map(p=>`
       <div style="display:flex;justify-content:space-between;padding:4px 0;font-size:12px;border-bottom:1px dashed var(--gb)">
         <span style="color:var(--grn)">✓ ${lang==='hi'?'भुगतान दिया':'Paid to supplier'}</span>
         <span><strong style="color:var(--grn)">${formatIndianCurrency(p.amt)}</strong> <span style="color:var(--t3)">${p.ts}</span></span>
       </div>`).join('');
+    const morePaysBtn=(hasMorePays||payLimit>5)?`<div style="display:flex;gap:8px;justify-content:center;padding-top:6px">
+      ${hasMorePays?`<button class="btn bo bsm" onclick="showMoreCustPays('${esc}')">${lang==='hi'?`और दिखाएं (${allPays.length-payLimit} बाकी)`:`Show more (${allPays.length-payLimit} more)`}</button>`:''}
+      ${payLimit>5?`<button class="btn bo bsm" onclick="showLessCustPays('${esc}')">${lang==='hi'?'कम दिखाएं':'Show less'}</button>`:''}
+    </div>`:'';
 
     return`<div class="card" style="border-left:4px solid var(--acc);margin-bottom:.9rem;padding:1rem 1.25rem">
       <!-- Header -->
@@ -351,11 +370,11 @@ function renderCustPage(){
       </div>
       <!-- Purchase entries -->
       <div style="font-size:11px;font-weight:700;color:var(--t3);letter-spacing:.04em;text-transform:uppercase;margin-bottom:4px">${lang==='hi'?'खरीद एंट्री':'Purchase Entries'}</div>
-      <div style="margin-bottom:${payRows?'.75rem':'0'}">${entryRows||`<div style="color:var(--t3);font-size:12px;padding:6px 0">${lang==='hi'?'कोई एंट्री नहीं':'No entries'}</div>`}</div>
+      <div style="margin-bottom:${payRows?'.75rem':'0'}">${entryRows||`<div style="color:var(--t3);font-size:12px;padding:6px 0">${lang==='hi'?'कोई एंट्री नहीं':'No entries'}</div>`}${moreEntriesBtn}</div>
       <!-- Payment history -->
       ${payRows?`<div style="background:var(--gbg);border-radius:var(--rs);padding:.65rem .9rem;margin-top:.5rem">
         <div style="font-size:11px;font-weight:700;color:var(--grn);letter-spacing:.04em;text-transform:uppercase;margin-bottom:4px">${lang==='hi'?'भुगतान इतिहास':'Payment History'}</div>
-        ${payRows}
+        ${payRows}${morePaysBtn}
       </div>`:''}
     </div>`;
   }).join('');

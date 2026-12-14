@@ -69,6 +69,14 @@ const BillingKeyboardFlow = (function () {
     if (el) { el.focus(); el.select(); }
   }
 
+  function focusItemType() {
+    const active = document.querySelector('.ord-type-btn.active') || document.querySelector('.ord-type-btn');
+    if (active) {
+      if (!active.hasAttribute('tabindex')) active.setAttribute('tabindex', '0');
+      active.focus();
+    }
+  }
+
   function init() {
     const cname = document.getElementById('cname');
     const cphone = document.getElementById('cphone');
@@ -91,7 +99,7 @@ const BillingKeyboardFlow = (function () {
     });
 
     onEnter(qty, () => {
-      const val = parseFloat(qty.value);
+      const val = parseNumField(qty.value);
       if (val > 0) {
         addItem();
         // Loop back to Item Type, ready for the next item — this is
@@ -130,7 +138,63 @@ const BillingKeyboardFlow = (function () {
     });
 
     OrderTypeNav.init();
+    initSuppliersFlow();
+    initPartyFlow();
+    initStockFlow();
   }
 
-  return { init, focusCustomerName };
+  function focusNext(id, selectText) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.focus();
+    if (selectText && typeof el.select === 'function') el.select();
+  }
+
+  function initSuppliersFlow() {
+    onEnter(document.getElementById('cp-name'), () => focusNext('cp-phone', true));
+    onEnter(document.getElementById('cp-phone'), () => focusNext('cp-type', false));
+    onEnter(document.getElementById('cp-type'), () => focusNext('cp-qty', true));
+    onEnter(document.getElementById('cp-qty'), () => focusNext('cp-rate', true));
+    onEnter(document.getElementById('cp-rate'), () => focusNext('cp-paid-btn', false));
+    const paidBtn = document.getElementById('cp-paid-btn');
+    const credBtn = document.getElementById('cp-credit-btn');
+    if (paidBtn && credBtn) {
+      paidBtn.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowRight') { e.preventDefault(); credBtn.focus(); }
+      });
+      credBtn.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowLeft') { e.preventDefault(); paidBtn.focus(); }
+      });
+    }
+  }
+
+  function initPartyFlow() {
+    onEnter(document.getElementById('ps-name'), () => focusNext('ps-phone', true));
+    onEnter(document.getElementById('ps-phone'), () => focusNext('ps-vehicle', true));
+    onEnter(document.getElementById('ps-vehicle'), () => focusNext('ps-pay-mode', false));
+    const payMode = document.getElementById('ps-pay-mode');
+    onEnter(payMode, () => {
+      if (payMode && (payMode.value === 'split' || payMode.value === 'udhar_split')) {
+        focusNext('ps-pay-cash', true);
+      } else {
+        focusNext('ps-type', false);
+      }
+    });
+    onEnter(document.getElementById('ps-pay-cash'), () => focusNext('ps-pay-online', true));
+    onEnter(document.getElementById('ps-pay-online'), () => focusNext('ps-type', false));
+    onEnter(document.getElementById('ps-type'), () => focusNext('ps-qty', true));
+    onEnter(document.getElementById('ps-qty'), () => focusNext('ps-rate', true));
+    onEnter(document.getElementById('ps-rate'), () => focusNext('ps-submit-btn', false));
+  }
+
+  function initStockFlow() {
+    onEnter(document.getElementById('add-box'), () => focusNext('add-tray', true));
+    onEnter(document.getElementById('add-tray'), () => focusNext('add-piece', true));
+    onEnter(document.getElementById('add-piece'), () => focusNext('add-stock-note', true));
+    onEnter(document.getElementById('rem-box'), () => focusNext('rem-tray', true));
+    onEnter(document.getElementById('rem-tray'), () => focusNext('rem-piece', true));
+    onEnter(document.getElementById('rem-piece'), () => focusNext('rem-stock-note', true));
+  }
+
+  return { init, focusCustomerName, focusItemType };
 })();

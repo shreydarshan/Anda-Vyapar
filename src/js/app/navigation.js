@@ -23,7 +23,8 @@ function focusTabPrimaryInput(t) {
     rates: 'r-piece',
     stock: 'add-box',
     udhar: 'u-cname',
-    customers: 'cp-name'
+    customers: 'cp-name',
+    party: 'ps-name'
   };
   const id = idByTab[t];
   if (!id) return; // 'orders' handled by BillingKeyboardFlow.focusCustomerName(); 'report' has no input
@@ -44,12 +45,13 @@ function goTab(t) {
     if (t === 'udhar') renderUdhar();
     if (t === 'report') renderReport();
     if (t === 'customers') renderCustPage();
+    if (t === 'party' && typeof renderPartySales === 'function') renderPartySales();
     if (t === 'settings') { restoreSettings(); renderQueueDisplay(); }
   } catch (e) {
     console.error('[goTab] render failed for tab: ' + t, e);
   }
   try {
-    if (t === 'orders') { if (typeof BillingKeyboardFlow !== 'undefined') BillingKeyboardFlow.focusCustomerName(); }
+    if (t === 'orders') { if (typeof BillingKeyboardFlow !== 'undefined') BillingKeyboardFlow.focusItemType(); }
     else focusTabPrimaryInput(t);
   } catch (e) {
     console.error('[goTab] autofocus failed for tab: ' + t, e);

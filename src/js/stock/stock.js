@@ -31,9 +31,11 @@ function addStock() {
     toast(lang === 'hi' ? 'कुल स्टॉक सीमा से अधिक होगा' : 'This would push total stock past the supported limit', 'te');
     return;
   }
+  const noteEl = document.getElementById('add-stock-note');
+  const customNote = noteEl ? noteEl.value.trim() : '';
   stock.eggs += total;
-  stockLog.unshift({ ts: nowStr(), isoDate: isoToday(), type: 'IN', boxes: b, trays: t, pieces: p, note: lang === 'hi' ? 'स्टॉक जोड़ा' : 'Stock received', source: 'manual' });
-  ['add-box', 'add-tray', 'add-piece'].forEach(id => document.getElementById(id).value = '');
+  stockLog.unshift({ ts: nowStr(), isoDate: isoToday(), type: 'IN', boxes: b, trays: t, pieces: p, note: customNote || (lang === 'hi' ? 'स्टॉक जोड़ा' : 'Stock received'), source: 'manual' });
+  ['add-box', 'add-tray', 'add-piece', 'add-stock-note'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
   renderStock(); renderStockLog(); svSync();
   toast((lang === 'hi' ? 'स्टॉक जोड़ा — ' : 'Stock added — ') + bdStr(total), 'ts');
 }
@@ -44,9 +46,11 @@ function removeStock() {
   const total = b * BE + t * TE + p;
   if (!total) { toast(lang === 'hi' ? 'कोई मात्रा डालें' : 'Enter at least one quantity', 'te'); return; }
   if (total > stock.eggs) { toast(lang === 'hi' ? 'स्टॉक में इतने नहीं हैं' : 'Not enough stock', 'te'); return; }
+  const noteEl = document.getElementById('rem-stock-note');
+  const customNote = noteEl ? noteEl.value.trim() : '';
   stock.eggs -= total;
-  stockLog.unshift({ ts: nowStr(), isoDate: isoToday(), type: 'OUT', boxes: b, trays: t, pieces: p, note: lang === 'hi' ? 'मैन्युअल हटाया' : 'Manual removal', source: 'manual' });
-  ['rem-box', 'rem-tray', 'rem-piece'].forEach(id => document.getElementById(id).value = '');
+  stockLog.unshift({ ts: nowStr(), isoDate: isoToday(), type: 'OUT', boxes: b, trays: t, pieces: p, note: customNote || (lang === 'hi' ? 'मैन्युअल हटाया' : 'Manual removal'), source: 'manual' });
+  ['rem-box', 'rem-tray', 'rem-piece', 'rem-stock-note'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
   renderStock(); renderStockLog(); svSync();
   toast((lang === 'hi' ? 'स्टॉक घटाया — ' : 'Stock removed — ') + bdStr(total), 'ts');
 }
@@ -70,9 +74,11 @@ function openEditStockLogEntry(idx) {
   if (!l || l.source !== 'manual') return;
   stkLogEditCtx = idx;
   document.getElementById('edsl-type').value = l.type;
-  document.getElementById('edsl-box').value = l.boxes || '';
-  document.getElementById('edsl-tray').value = l.trays || '';
-  document.getElementById('edsl-piece').value = l.pieces || '';
+  setCommaInputVal('edsl-box', l.boxes || '');
+  setCommaInputVal('edsl-tray', l.trays || '');
+  setCommaInputVal('edsl-piece', l.pieces || '');
+  const noteEl = document.getElementById('edsl-note');
+  if (noteEl) noteEl.value = l.note || '';
   document.getElementById('edsl-modal').style.display = 'flex';
 }
 function closeEditStockLogEntry() { document.getElementById('edsl-modal').style.display = 'none'; stkLogEditCtx = null; }
@@ -107,11 +113,15 @@ function saveEditStockLogEntry() {
   if (safeNum(l.boxes) !== b) changes.push('Boxes: ' + safeNum(l.boxes) + ' \u2192 ' + b);
   if (safeNum(l.trays) !== t) changes.push('Trays: ' + safeNum(l.trays) + ' \u2192 ' + t);
   if (safeNum(l.pieces) !== p) changes.push('Pieces: ' + safeNum(l.pieces) + ' \u2192 ' + p);
+  const noteEl = document.getElementById('edsl-note');
+  const newNote = noteEl ? noteEl.value.trim() : (l.note || '');
+  if (l.note !== newNote) changes.push((lang === 'hi' ? 'विवरण: ' : 'Description: ') + (l.note || '—') + ' \u2192 ' + (newNote || '—'));
   if (changes.length) {
     if (!Array.isArray(l.editHistory)) l.editHistory = [];
     l.editHistory.push({ ts: nowStr(), changes });
   }
   l.type = newType; l.boxes = b; l.trays = t; l.pieces = p;
+  if (newNote) l.note = newNote;
   closeEditStockLogEntry();
   renderStock(); renderStockLog(); svSync();
   toast(lang === 'hi' ? 'एंट्री अपडेट की गई' : 'Entry updated', 'ts');
@@ -173,9 +183,9 @@ function renderStockLog() {
     <td style="font-size:11px;color:var(--t2);white-space:nowrap">${l.ts}${editedBadge}</td>
     <td><span class="badge" style="${l.type === 'IN' ? 'background:var(--gbg);color:var(--grn)' : 'background:var(--rbg);color:var(--red)'}">${l.type === 'IN' ? (lang === 'hi' ? 'जोड़ा' : 'IN') : (lang === 'hi' ? 'घटाया' : 'OUT')}</span></td>
     <td style="font-size:12px;color:var(--t2)">${l.note || ''}</td>
-    <td><strong>${l.boxes || 0}</strong></td>
-    <td><strong>${l.trays || 0}</strong></td>
-    <td><strong>${l.pieces || 0}</strong></td>
+    <td><strong>${formatIndianNumber(l.boxes || 0)}</strong></td>
+    <td><strong>${formatIndianNumber(l.trays || 0)}</strong></td>
+    <td><strong>${formatIndianNumber(l.pieces || 0)}</strong></td>
     <td>${canEdit ? `<button class="ib ib-blu" onclick="openEditStockLogEntry(${realIdx})" title="Edit">✎</button>` : ''}</td>
   </tr>${histRow}`;
     }).join('');
