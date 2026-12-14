@@ -33,6 +33,7 @@
 const SyncService = (function () {
   let timer = null;
   let syncing = false;
+  let _lastPullAt = 0;
 
   function client() { return AuthService.isConfigured() ? AuthService.getClient() : null; }
   function uid() { const u = AuthService.getUser(); return u ? u.id : null; }
@@ -70,11 +71,22 @@ const SyncService = (function () {
   // partway through (network drop mid-sync) just means the NEXT sync
   // attempt re-upserts from batch 0 again — safe, since every row here
   // already uses a deterministic id or a real unique constraint.
+  function dedupeByKey(rows, keyFn) {
+    const map = new Map();
+    for (const r of (rows || [])) map.set(keyFn(r), r);
+    return Array.from(map.values());
+  }
+
   async function upsertInBatches(table, rows, onConflict, label, batchSize) {
     if (!rows || !rows.length) return;
+    const deduped = dedupeByKey(rows, r => {
+      if (onConflict === 'user_id,name') return `${r.user_id}|${r.name}`;
+      if (onConflict === 'user_id,client_order_id') return `${r.user_id}|${r.client_order_id}`;
+      return r.id;
+    });
     const size = batchSize || 200;
-    for (let i = 0; i < rows.length; i += size) {
-      const chunk = rows.slice(i, i + size);
+    for (let i = 0; i < deduped.length; i += size) {
+      const chunk = deduped.slice(i, i + size);
       await run(c_ref().from(table).upsert(chunk, { onConflict }), label || table);
     }
   }
@@ -287,11 +299,11 @@ const SyncService = (function () {
       for (let i = 0; i < changedOrders.length; i += PUSH_BATCH_SIZE) {
         checkGen(); // re-checked every batch, not just once — a long orders history means many awaited round-trips here
         const batch = changedOrders.slice(i, i + PUSH_BATCH_SIZE);
-        const orderRows = batch.map(({ o }) => ({
+        const orderRows = dedupeByKey(batch.map(({ o }) => ({
           user_id: userId, client_order_id: String(o.id),
           customer_name: o.cname || 'Walk-in', customer_phone: o.cphone || '',
           is_udhar: !!o.isUdhar, total_eggs: o.totalEggs || 0, total_amount: o.totalAmt || 0
-        }));
+        })), r => r.client_order_id);
         const res = await run(c.from('orders').upsert(orderRows, { onConflict: 'user_id,client_order_id' }).select('id,client_order_id'), 'orders');
         (res.data || []).forEach(row => { orderIdMap[row.client_order_id] = row.id; });
 
@@ -390,7 +402,8 @@ const SyncService = (function () {
     const udharSigs = {};
     for (const name of Object.keys(udhar || {})) {
       for (const e of (udhar[name].entries || [])) {
-        const id = await AndaUUID.v5('udhar_debit:' + userId + ':' + name + ':' + e.ts + (e.partySaleId ? ':ps:' + e.partySaleId : ''));
+        let id = e._cloudId || await AndaUUID.v5('udhar_debit:' + userId + ':' + name + ':' + e.ts + (e.partySaleId ? ':ps:' + e.partySaleId : ''));
+        if (udharSigs[id]) id = await AndaUUID.v5('udhar_debit:' + userId + ':' + name + ':' + e.ts + ':dup:' + udharRows.length);
         const cloudOrderId = e.orderId != null ? orderIdMap[String(e.orderId)] : null;
         const row = { id, user_id: userId, customer_name: name, order_id: cloudOrderId || null, amount: e.amt, note: e.itemDesc || '', is_payment: false };
         const sig = fingerprint(row);
@@ -399,7 +412,8 @@ const SyncService = (function () {
         udharRows.push(row);
       }
       for (const s of (udhar[name].settlements || [])) {
-        const id = await AndaUUID.v5('udhar_payment:' + userId + ':' + name + ':' + s.ts);
+        let id = s._cloudId || await AndaUUID.v5('udhar_payment:' + userId + ':' + name + ':' + s.ts);
+        if (udharSigs[id]) id = await AndaUUID.v5('udhar_payment:' + userId + ':' + name + ':' + s.ts + ':dup:' + udharRows.length);
         const modeNote = s.paymentMode === 'split'
           ? `Settlement|split|${safeNum(s.cashAmt)}|${safeNum(s.onlineAmt)}`
           : s.paymentMode === 'online'
@@ -476,7 +490,8 @@ const SyncService = (function () {
     for (const s of (stockLog || [])) {
       const eggs = (s.boxes || 0) * BE + (s.trays || 0) * TE + (s.pieces || 0);
       if (!eggs) continue;
-      const id = await AndaUUID.v5('stock_tx:' + userId + ':' + s.ts + ':' + (s.note || ''));
+      let id = s._cloudId || await AndaUUID.v5('stock_tx:' + userId + ':' + s.ts + ':' + (s.note || ''));
+      if (stockSigs[id]) id = await AndaUUID.v5('stock_tx:' + userId + ':' + s.ts + ':' + (s.note || '') + ':dup:' + stockRows.length);
       const type = s.type === 'IN' ? 'purchase' : (s.note && s.note.indexOf('Order #') === 0 ? 'sale' : 'adjustment');
       const row = { id, user_id: userId, type, eggs, reference: s.note || '' };
       const sig = fingerprint(row);
@@ -517,7 +532,8 @@ const SyncService = (function () {
       const entryRows = [];
       for (const name of supplierNames) {
         for (const e of (custLedger[name].entries || [])) {
-          const id = await AndaUUID.v5('supplier_entry:' + userId + ':' + name + ':' + e.ts);
+          let id = e._cloudId || await AndaUUID.v5('supplier_entry:' + userId + ':' + name + ':' + e.ts);
+          if (supplierSigs[id]) id = await AndaUUID.v5('supplier_entry:' + userId + ':' + name + ':' + e.ts + ':dup:' + entryRows.length);
           const row = { id, user_id: userId, supplier_name: name, type: e.type, qty: e.qty, rate: e.ratePerEgg || 0, amount: e.origAmt != null ? e.origAmt : e.amt, is_credit: !!e.isCredit };
           const sig = fingerprint(row);
           supplierSigs[id] = sig;
@@ -567,7 +583,7 @@ const SyncService = (function () {
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       if (!navigator.onLine) { _lastSyncErr = 'offline'; return false; }
       try {
-        if (pullFirst) {
+        if (pullFirst && (Date.now() - _lastPullAt > 5000)) {
           await pullAndMerge();
         }
         await pushAll();
@@ -665,10 +681,10 @@ const SyncService = (function () {
           if (c > 0 && o > 0) { paymentMode = 'split'; cashAmt = c; onlineAmt = o; }
           else if (o > 0) { paymentMode = 'online'; cashAmt = 0; onlineAmt = o; }
         }
-        udhar[row.customer_name].settlements.push({ amt: row.amount, paymentMode, cashAmt, onlineAmt, ts, isoDate });
+        udhar[row.customer_name].settlements.push({ amt: row.amount, paymentMode, cashAmt, onlineAmt, ts, isoDate, _cloudId: row.id });
       } else {
         const localOrderId = row.order_id ? cloudIdToLocalId[row.order_id] : null;
-        udhar[row.customer_name].entries.push({ orderId: localOrderId || null, amt: row.amount, itemDesc: row.note || '', boxes: 0, trays: 0, pieces: 0, totalEggs: 0, ts, settled: false });
+        udhar[row.customer_name].entries.push({ orderId: localOrderId || null, amt: row.amount, itemDesc: row.note || '', boxes: 0, trays: 0, pieces: 0, totalEggs: 0, ts, settled: false, _cloudId: row.id });
       }
     });
     Object.keys(udhar).forEach(name => {
@@ -686,7 +702,7 @@ const SyncService = (function () {
       const isoDate = localIsoDate(rowDate);
       if (row.type === 'purchase') eggTotal += row.eggs; else eggTotal -= row.eggs;
       const bd = eggBD(row.eggs);
-      return { ts, isoDate, type: row.type === 'purchase' ? 'IN' : 'OUT', boxes: bd.boxes, trays: bd.trays, pieces: bd.pieces, note: row.reference || '', _ms: rowDate.getTime() };
+      return { ts, isoDate, type: row.type === 'purchase' ? 'IN' : 'OUT', boxes: bd.boxes, trays: bd.trays, pieces: bd.pieces, note: row.reference || '', _cloudId: row.id, _ms: rowDate.getTime() };
     }).sort((a, b) => b._ms - a._ms).map(({ _ms, ...rest }) => rest);
     stock.eggs = Math.max(0, eggTotal);
 
@@ -699,7 +715,7 @@ const SyncService = (function () {
       const rowDate = new Date(row.created_at);
       const ts = rowDate.toLocaleString('en-IN');
       const isoDate = localIsoDate(rowDate);
-      custLedger[row.supplier_name].entries.push({ type: row.type, qty: row.qty, ratePerEgg: row.rate, eggs: bd.boxes * BE + bd.trays * TE + bd.pieces, boxes: bd.boxes, trays: bd.trays, pieces: bd.pieces, amt: row.amount, origAmt: row.amount, isCredit: !!row.is_credit, paid: !row.is_credit, ts, isoDate });
+      custLedger[row.supplier_name].entries.push({ type: row.type, qty: row.qty, ratePerEgg: row.rate, eggs: bd.boxes * BE + bd.trays * TE + bd.pieces, boxes: bd.boxes, trays: bd.trays, pieces: bd.pieces, amt: row.amount, origAmt: row.amount, isCredit: !!row.is_credit, paid: !row.is_credit, ts, isoDate, _cloudId: row.id });
       if (row.is_credit) custLedger[row.supplier_name].totalOwed = +(custLedger[row.supplier_name].totalOwed + row.amount).toFixed(2);
       custLedger[row.supplier_name].totalBoxesBought += bd.boxes;
     });
@@ -713,7 +729,7 @@ const SyncService = (function () {
     // shape as every other entry point regardless.
     udhar = sanitizeUdhar(udhar);
     custLedger = sanitizeCustLedger(custLedger);
-    if (typeof reconcilePartyUdharEntries === 'function') reconcilePartyUdharEntries();
+    if (typeof reconcilePartyUdharEntries === 'function') reconcilePartyUdharEntries({ silent: true });
 
     // Everything just pulled counts as already-synced so the next push
     // doesn't immediately re-insert what we just restored. Fingerprints
@@ -721,7 +737,11 @@ const SyncService = (function () {
     // each table, so a push immediately after a pull correctly sees
     // "unchanged" and skips them — same incremental behavior applies
     // right away rather than only from the second sync onward.
-    const fp = { orders: {}, stock: {}, udhar: {}, supplier: {}, orderItems: {} };
+    const fp = { orders: {}, stock: {}, udhar: {}, supplier: {}, orderItems: {}, customers: {} };
+    const walkinNames = new Set(['Walk-in', 'सामान्य ग्राहक']);
+    for (const o of orders) {
+      if (o.cname && !walkinNames.has(o.cname)) fp.customers[o.cname] = o.cphone || fp.customers[o.cname] || '';
+    }
     for (const o of orders) {
       const cloudId = cloudIdByLocalOrderId[o.id];
       if (!cloudId) continue;
@@ -744,11 +764,11 @@ const SyncService = (function () {
     }
     for (const name of Object.keys(udhar)) {
       for (const e of udhar[name].entries) {
-        const id = await AndaUUID.v5('udhar_debit:' + userId + ':' + name + ':' + e.ts + (e.partySaleId ? ':ps:' + e.partySaleId : ''));
+        const id = e._cloudId || await AndaUUID.v5('udhar_debit:' + userId + ':' + name + ':' + e.ts + (e.partySaleId ? ':ps:' + e.partySaleId : ''));
         fp.udhar[id] = fingerprint({ id, user_id: userId, customer_name: name, order_id: e.orderId != null ? cloudIdByLocalOrderId[e.orderId] || null : null, amount: e.amt, note: e.itemDesc || '', is_payment: false });
       }
       for (const s of udhar[name].settlements) {
-        const id = await AndaUUID.v5('udhar_payment:' + userId + ':' + name + ':' + s.ts);
+        const id = s._cloudId || await AndaUUID.v5('udhar_payment:' + userId + ':' + name + ':' + s.ts);
         const modeNote = s.paymentMode === 'split'
           ? `Settlement|split|${safeNum(s.cashAmt)}|${safeNum(s.onlineAmt)}`
           : s.paymentMode === 'online'
@@ -778,17 +798,18 @@ const SyncService = (function () {
     for (const s of stockLog) {
       const eggs = (s.boxes || 0) * BE + (s.trays || 0) * TE + (s.pieces || 0);
       if (!eggs) continue;
-      const id = await AndaUUID.v5('stock_tx:' + userId + ':' + s.ts + ':' + (s.note || ''));
+      const id = s._cloudId || await AndaUUID.v5('stock_tx:' + userId + ':' + s.ts + ':' + (s.note || ''));
       const type = s.type === 'IN' ? 'purchase' : (s.note && s.note.indexOf('Order #') === 0 ? 'sale' : 'adjustment');
       fp.stock[id] = fingerprint({ id, user_id: userId, type, eggs, reference: s.note || '' });
     }
     for (const name of Object.keys(custLedger)) {
       for (const e of custLedger[name].entries) {
-        const id = await AndaUUID.v5('supplier_entry:' + userId + ':' + name + ':' + e.ts);
+        const id = e._cloudId || await AndaUUID.v5('supplier_entry:' + userId + ':' + name + ':' + e.ts);
         fp.supplier[id] = fingerprint({ id, user_id: userId, supplier_name: name, type: e.type, qty: e.qty, rate: e.ratePerEgg || 0, amount: e.origAmt != null ? e.origAmt : e.amt, is_credit: !!e.isCredit });
       }
     }
     saveFingerprints(fp);
+    _lastPullAt = Date.now();
 
     return true;
   }
@@ -925,7 +946,9 @@ const SyncService = (function () {
         setSyncStatus(SyncQueue.isDirty() ? 'waiting' : 'off');
       } else {
         setSyncStatus('error');
-        console.warn('[Sync] background sync failed after retries — will try again shortly.');
+        const pill = document.getElementById('sync-pill');
+        if (pill && _lastSyncErr) pill.title = 'Sync error: ' + _lastSyncErr;
+        console.warn('[Sync] background sync failed after retries:', _lastSyncErr);
       }
     } finally { syncing = false; }
   }
@@ -942,6 +965,7 @@ const SyncService = (function () {
     setSyncStatus('spin');
     const dirtyVersionAtStart = SyncQueue.dirtyVersion();
     try {
+      _lastPullAt = 0;
       const ok = await syncWithRetry(4, true);
       if (ok) {
         SyncQueue.clearIfUnchangedSince(dirtyVersionAtStart);
@@ -952,7 +976,9 @@ const SyncService = (function () {
         toast(lang === 'hi' ? 'ऑफ़लाइन — डेटा लोकल सेव है, इंटरनेट आने पर सिंक होगा' : 'Offline — saved locally, will sync when internet returns', 'ti');
       } else {
         setSyncStatus('error');
-        toast(lang === 'hi' ? 'सिंक विफल — बाद में फिर कोशिश होगी' : 'Sync failed — will retry automatically', 'te');
+        const pill = document.getElementById('sync-pill');
+        if (pill && _lastSyncErr) pill.title = 'Sync error: ' + _lastSyncErr;
+        toast((lang === 'hi' ? 'सिंक विफल: ' : 'Sync failed: ') + (_lastSyncErr || 'retry automatically'), 'te');
       }
     } finally { syncing = false; }
     renderQueueDisplay();

@@ -227,8 +227,22 @@ function reconcilePartyUdharEntries(opts) {
   partySales.forEach(s => {
     if (!(safeNum(s.udharAmt) > 0)) return;
     const u = udhar[s.partyName];
-    const hasLinked = u && Array.isArray(u.entries) && u.entries.some(e => e.partySaleId === s.id);
-    if (!hasLinked) upsertPartyUdharEntry(s, undefined, opts);
+    if (u && Array.isArray(u.entries)) {
+      const byId = u.entries.some(e => e.partySaleId === s.id);
+      if (byId) return;
+      // If pulled from cloud without partySaleId metadata, link existing
+      // matching Party udhar entry instead of inserting a duplicate.
+      const pulledMatch = u.entries.find(e =>
+        !e.orderId && !e.partySaleId &&
+        Math.abs(safeNum(e.amt) - safeNum(s.udharAmt)) <= 0.01 &&
+        (/^(Party:|पार्टी:)/.test(String(e.itemDesc || '')))
+      );
+      if (pulledMatch) {
+        pulledMatch.partySaleId = s.id;
+        return;
+      }
+    }
+    upsertPartyUdharEntry(s, undefined, opts);
   });
 }
 

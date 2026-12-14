@@ -389,7 +389,8 @@ function sanitizeUdhar(obj) {
       boxes: safeNum(e && e.boxes), trays: safeNum(e && e.trays), pieces: safeNum(e && e.pieces),
       totalEggs: safeNum(e && e.totalEggs),
       ts: (e && typeof e.ts === 'string' && e.ts) ? e.ts : nowStr(),
-      settled: !!(e && e.settled)
+      settled: !!(e && e.settled),
+      ...(e && typeof e._cloudId === 'string' && e._cloudId ? { _cloudId: e._cloudId } : {})
     }));
     const settlements = (Array.isArray(u.settlements) ? u.settlements : []).map(s => {
       const amt = safeNum(s && s.amt);
@@ -402,7 +403,8 @@ function sanitizeUdhar(obj) {
         cashAmt,
         onlineAmt,
         ts: (s && typeof s.ts === 'string' && s.ts) ? s.ts : nowStr(),
-        isoDate: (s && typeof s.isoDate === 'string' && s.isoDate) ? s.isoDate : isoToday()
+        isoDate: (s && typeof s.isoDate === 'string' && s.isoDate) ? s.isoDate : isoToday(),
+        ...(s && typeof s._cloudId === 'string' && s._cloudId ? { _cloudId: s._cloudId } : {})
       };
     });
     const paid = settlements.reduce((s, p) => s + p.amt, 0);
@@ -441,7 +443,8 @@ function sanitizeCustLedger(obj) {
       isCredit: !!(e && e.isCredit),
       paid: !!(e && e.paid),
       ts: (e && typeof e.ts === 'string' && e.ts) ? e.ts : nowStr(),
-      isoDate: (e && typeof e.isoDate === 'string' && e.isoDate) ? e.isoDate : isoToday()
+      isoDate: (e && typeof e.isoDate === 'string' && e.isoDate) ? e.isoDate : isoToday(),
+      ...(e && typeof e._cloudId === 'string' && e._cloudId ? { _cloudId: e._cloudId } : {})
     }));
     const payments = (Array.isArray(c.payments) ? c.payments : []).map(p => ({
       amt: safeNum(p && p.amt),
