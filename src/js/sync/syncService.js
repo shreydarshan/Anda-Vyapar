@@ -637,6 +637,7 @@ const SyncService = (function () {
     const cloudOrders = ords.data || [];
     let maxLocalId = 0;
     const cloudIdToLocalId = {};
+    const cloudIdByLocalOrderId = {};
     const orderItemsByOrderId = {};
     if (cloudOrders.length) {
       const itemsRes = await run(c.from('order_items').select('*').eq('user_id', userId), 'pull order_items');
@@ -648,6 +649,7 @@ const SyncService = (function () {
       const id = Number.isFinite(localId) ? localId : (++maxLocalId + 100000);
       maxLocalId = Math.max(maxLocalId, id);
       cloudIdToLocalId[o.id] = id;
+      cloudIdByLocalOrderId[id] = o.id;
       const items = (orderItemsByOrderId[o.id] || []).map((it, i) => ({ id: i + 1, type: it.type, qty: it.qty, eggs: (it.type === 'piece' ? it.qty : it.type === 'tray' ? it.qty * TE : it.qty * BE), ur: it.rate, amt: it.amount }));
       const created = new Date(o.created_at);
       const pmInfo = orderPayMap[id] || orderPayMap[String(id)];
