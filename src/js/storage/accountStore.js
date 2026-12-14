@@ -36,13 +36,19 @@ const AccountStore = (function () {
     if (typeof flushPendingSave === 'function') await flushPendingSave();
     currentAccountKey = key;
     const found = await ld();
-    if (!found && key !== 'guest' && typeof SyncService !== 'undefined' && SyncService.isReachable()) {
+    if (key !== 'guest' && typeof SyncService !== 'undefined' && SyncService.isReachable()) {
       try {
-        const restored = await SyncService.pullAll();
-        if (restored) { sv(); toast(lang === 'hi' ? 'क्लाउड से डेटा वापस मिला' : 'Restored your data from the cloud', 'ts'); }
+        if (!found) {
+          const restored = await SyncService.pullAll();
+          if (restored) {
+            if (typeof svQuiet === 'function') svQuiet(); else sv();
+            toast(lang === 'hi' ? 'क्लाउड से डेटा वापस मिला' : 'Restored your data from the cloud', 'ts');
+          }
+        } else if (typeof SyncService.pullAndMerge === 'function') {
+          await SyncService.pullAndMerge();
+        }
       } catch (e) {
-        // No local data AND cloud unreachable/empty — start fresh locally.
-        // This is fine; it's exactly the "new account, no data yet" case.
+        // Cloud unreachable or empty — keep local data untouched.
       }
     }
     return found;

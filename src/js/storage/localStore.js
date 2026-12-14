@@ -172,6 +172,34 @@ function flushPendingSave() {
   return Promise.resolve(_writeNow(key, buildPayload()));
 }
 
+function _writeLocalStorage() {
+  try {
+    const p = localKeyPrefix();
+    localStorage.setItem(p + 'r', JSON.stringify(rates));
+    localStorage.setItem(p + 'o', JSON.stringify(orders));
+    localStorage.setItem(p + 'c', '' + counter);
+    localStorage.setItem(p + 'u', JSON.stringify(udhar));
+    localStorage.setItem(p + 's', JSON.stringify(shop));
+    localStorage.setItem(p + 'stk', JSON.stringify(stock));
+    localStorage.setItem(p + 'sl', JSON.stringify(stockLog));
+    localStorage.setItem(p + 'l', lang);
+    localStorage.setItem(p + 'cl', JSON.stringify(custLedger));
+    localStorage.setItem(p + 'ps', JSON.stringify(partySales));
+  } catch (e) {}
+}
+
+function svQuiet() {
+  if (IS_ELECTRON || IS_PYTHON_APP) {
+    _pendingKey = currentAccountKey;
+    if (_saveTimer) { clearTimeout(_saveTimer); _saveTimer = null; }
+    _savePending = false;
+    _pendingKey = null;
+    if (currentAccountKey) _writeNow(currentAccountKey, buildPayload());
+  } else {
+    _writeLocalStorage();
+  }
+}
+
 function sv() {
   if (IS_ELECTRON || IS_PYTHON_APP) {
     _pendingKey = currentAccountKey; // cheap — just the string, not the payload
@@ -185,18 +213,7 @@ function sv() {
       if (key) _writeNow(key, buildPayload());
     }, 400);
   } else {
-    try {
-      const p = localKeyPrefix();
-      localStorage.setItem(p + 'r', JSON.stringify(rates));
-      localStorage.setItem(p + 'o', JSON.stringify(orders));
-      localStorage.setItem(p + 'c', '' + counter);
-      localStorage.setItem(p + 'u', JSON.stringify(udhar));
-      localStorage.setItem(p + 's', JSON.stringify(shop));
-      localStorage.setItem(p + 'stk', JSON.stringify(stock));
-      localStorage.setItem(p + 'sl', JSON.stringify(stockLog));
-      localStorage.setItem(p + 'l', lang);
-      localStorage.setItem(p + 'cl', JSON.stringify(custLedger));
-    } catch (e) {}
+    _writeLocalStorage();
   }
   // Every local save is also a candidate for background cloud sync.
   if (typeof SyncQueue !== 'undefined') SyncQueue.markDirty();
@@ -222,7 +239,8 @@ async function ld() {
   } else {
     const p = localKeyPrefix();
     const o = localStorage.getItem(p + 'o');
-    if (!o && !localStorage.getItem(p + 'r')) { resetBusinessState(); return false; }
+    const ps = localStorage.getItem(p + 'ps');
+    if (!o && !ps && !localStorage.getItem(p + 'r')) { resetBusinessState(); return false; }
     try {
       resetBusinessState();
       const r = localStorage.getItem(p + 'r'); if (r) rates = JSON.parse(r);
@@ -234,6 +252,8 @@ async function ld() {
       const sl = localStorage.getItem(p + 'sl'); if (sl) stockLog = JSON.parse(sl);
       const l = localStorage.getItem(p + 'l'); if (l) lang = l;
       const cl = localStorage.getItem(p + 'cl'); if (cl) custLedger = sanitizeCustLedger(JSON.parse(cl));
+      if (ps) partySales = sanitizePartySales(JSON.parse(ps));
+      if (typeof reconcilePartyUdharEntries === 'function') reconcilePartyUdharEntries();
       return true;
     } catch (e) { return false; }
   }

@@ -155,6 +155,19 @@ async function handleSignupSubmit(ev) {
 // running now simply awaits the SAME in-flight switch instead of
 // starting a competing one.
 let _workspaceSwitchPromise = null;
+function refreshAllWorkspaceUI() {
+  applyLang(); restoreRates(); restoreShop(); restoreSettings();
+  refreshUdharDatalist(); refreshCpDatalist();
+  if (typeof refreshPartyDatalist === 'function') refreshPartyDatalist();
+  if (typeof reconcilePartyUdharEntries === 'function') reconcilePartyUdharEntries();
+  updUdharCount(); renderStock(); renderStockLog();
+  renderHist(); renderUdhar(); renderReport(); renderCustPage();
+  if (typeof renderPartySales === 'function') renderPartySales();
+  if (typeof cleanupInvalidOrders === 'function') cleanupInvalidOrders();
+  const oc = document.getElementById('order-count');
+  if (oc) oc.textContent = orders.length;
+}
+
 async function enterAccountWorkspace(key) {
   if (_workspaceSwitchPromise) {
     await _workspaceSwitchPromise;
@@ -162,12 +175,7 @@ async function enterAccountWorkspace(key) {
   }
   const run = (async () => {
     await AccountStore.switchTo(key);
-    applyLang(); restoreRates(); restoreShop(); restoreSettings();
-    refreshUdharDatalist(); refreshCpDatalist();
-    updUdharCount(); renderStock(); renderStockLog();
-    renderHist(); renderUdhar(); renderReport(); renderCustPage();
-    if (typeof cleanupInvalidOrders === 'function') cleanupInvalidOrders();
-    document.getElementById('order-count').textContent = orders.length;
+    refreshAllWorkspaceUI();
   })();
   _workspaceSwitchPromise = run;
   try { await run; } finally { if (_workspaceSwitchPromise === run) _workspaceSwitchPromise = null; }
@@ -325,17 +333,17 @@ async function restoreSessionForBoot() {
   try {
     const configured = await Promise.race([
       AuthService.init().then(r => r.configured),
-      new Promise(resolve => setTimeout(() => resolve(false), 3000))
+      new Promise(resolve => setTimeout(() => resolve(AuthService.isConfigured()), 3000))
     ]);
-    if (!configured) return null;
+    if (!configured) return AuthService.getUser ? AuthService.getUser() : null;
     await Promise.race([
       AuthService.restoreOfflineSession(),
-      new Promise(resolve => setTimeout(resolve, 3000))
+      new Promise(resolve => setTimeout(resolve, 2500))
     ]);
     return AuthService.getUser();
   } catch (e) {
-    console.error('[Boot] session restore failed — continuing as guest:', e);
-    return null;
+    console.error('[Boot] session restore failed — continuing with cached user if any:', e);
+    return (typeof AuthService !== 'undefined' && AuthService.getUser) ? AuthService.getUser() : null;
   }
 }
 
@@ -354,6 +362,8 @@ async function finishAuthWiring(user) {
   if (user && navigator.onLine) {
     if (typeof SyncService !== 'undefined') SyncService.startBackgroundSync();
     if (typeof LegacyMigration !== 'undefined') await LegacyMigration.checkForGuestData();
+  } else if (user && !navigator.onLine) {
+    setSyncStatus((typeof SyncQueue !== 'undefined' && SyncQueue.isDirty()) ? 'waiting' : 'off');
   } else if (!user) {
     setSyncStatus('unconfigured');
   }
