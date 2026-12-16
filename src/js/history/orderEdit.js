@@ -66,13 +66,13 @@ function openEditOrder(id) {
   const pa = getOrderPayAmounts(o);
   document.getElementById('edord-cname').value = o.cname === 'Walk-in' || o.cname === 'सामान्य ग्राहक' ? '' : o.cname;
   document.getElementById('edord-cphone').value = o.cphone || '';
-  document.getElementById('edord-udhar').value = payMode === 'udhar' ? 'yes' : payMode === 'online' ? 'online' : payMode === 'split' ? 'split' : 'no';
+  document.getElementById('edord-udhar').value = payMode === 'cash_udhar' ? 'cash_udhar' : payMode === 'udhar' ? 'yes' : payMode === 'online' ? 'online' : payMode === 'split' ? 'split' : 'no';
   document.getElementById('edord-udhar').disabled = edCtx.blocked;
   document.getElementById('edord-cname').disabled = edCtx.blocked;
   document.getElementById('edord-cphone').disabled = edCtx.blocked;
   const edCash = document.getElementById('edord-pay-cash');
   const edOnline = document.getElementById('edord-pay-online');
-  if (edCash) { setCommaInputVal(edCash, payMode === 'split' ? pa.cash : ''); edCash.disabled = edCtx.blocked; }
+  if (edCash) { setCommaInputVal(edCash, (payMode === 'split' || payMode === 'cash_udhar') ? pa.cash : ''); edCash.disabled = edCtx.blocked; }
   if (edOnline) { setCommaInputVal(edOnline, payMode === 'split' ? pa.online : ''); edOnline.disabled = edCtx.blocked; }
   const warn = document.getElementById('edord-blocked-warn');
   if (warn) warn.style.display = edCtx.blocked ? 'block' : 'none';
@@ -88,15 +88,21 @@ function openEditOrder(id) {
 function onEdUdharChg() {
   const mode = document.getElementById('edord-udhar').value;
   const row = document.getElementById('edord-split-row');
-  if (row) row.style.display = mode === 'split' ? 'block' : 'none';
-  if (mode === 'split' && edCtx && edCtx.pricing) {
-    syncSplitPayInputs(null, edCtx.pricing.total, 'edord-pay-cash', 'edord-pay-online', 'edord-split-status');
+  const onlineWrap = document.getElementById('edord-pay-online-wrap');
+  const showRow = mode === 'split' || mode === 'cash_udhar';
+  if (row) row.style.display = showRow ? 'block' : 'none';
+  if (onlineWrap) onlineWrap.style.display = mode === 'split' ? '' : 'none';
+  if (showRow && edCtx && edCtx.pricing) {
+    if (mode === 'cash_udhar') syncCashUdharInput(edCtx.pricing.total, 'edord-pay-cash', 'edord-split-status');
+    else syncSplitPayInputs(null, edCtx.pricing.total, 'edord-pay-cash', 'edord-pay-online', 'edord-split-status');
   }
 }
 
 function onEdSplitPayInput(source) {
+  const mode = (document.getElementById('edord-udhar') || {}).value || 'no';
   const tot = edCtx && edCtx.pricing ? edCtx.pricing.total : 0;
-  syncSplitPayInputs(source, tot, 'edord-pay-cash', 'edord-pay-online', 'edord-split-status');
+  if (mode === 'cash_udhar') syncCashUdharInput(tot, 'edord-pay-cash', 'edord-split-status');
+  else syncSplitPayInputs(source, tot, 'edord-pay-cash', 'edord-pay-online', 'edord-split-status');
 }
 
 function closeEditOrder() { document.getElementById('edord-modal').style.display = 'none'; edCtx = null; }
@@ -201,6 +207,8 @@ function edSave() {
 
   // ── UDHAR: reconcile without duplicating or losing entries (spec section 1/10) ──
   const oldCname = o.cname, oldIsUdhar = o.isUdhar, oldAmt = safeNum(o.totalAmt);
+  const oldUdharAmt = o.udharAmt != null ? safeNum(o.udharAmt) : (oldIsUdhar ? oldAmt : 0);
+  const newUdharAmt = payInfo.udharAmt != null ? payInfo.udharAmt : (newIsUdhar ? newTotalAmt : 0);
   const bd = eggBD(newTotalEggs);
   const iDesc = edCtx.items.map(it => it.qty + ' ' + tName(it.type)).join(', ');
   if (oldIsUdhar) {
@@ -208,14 +216,14 @@ function edSave() {
     const entry = u ? u.entries.find(e => e.orderId === o.id) : null;
     if (entry && u) {
       u.entries = u.entries.filter(e => e !== entry);
-      u.total = Math.max(0, +(u.total - oldAmt).toFixed(2));
+      u.total = Math.max(0, +(u.total - oldUdharAmt).toFixed(2));
       if (!u.entries.length && !(u.settlements || []).length) delete udhar[oldCname];
     }
   }
-  if (newIsUdhar) {
+  if (newIsUdhar && newUdharAmt > 0) {
     if (!udhar[newCname]) udhar[newCname] = { entries: [], total: 0, settlements: [] };
-    udhar[newCname].entries.unshift({ orderId: o.id, amt: newTotalAmt, itemDesc: iDesc, boxes: bd.boxes, trays: bd.trays, pieces: bd.pieces, totalEggs: newTotalEggs, ts: o.ts, settled: false });
-    udhar[newCname].total = +(udhar[newCname].total + newTotalAmt).toFixed(2);
+    udhar[newCname].entries.unshift({ orderId: o.id, amt: newUdharAmt, itemDesc: iDesc, boxes: bd.boxes, trays: bd.trays, pieces: bd.pieces, totalEggs: newTotalEggs, ts: o.ts, settled: false });
+    udhar[newCname].total = +(udhar[newCname].total + newUdharAmt).toFixed(2);
   }
 
   // ── AUDIT TRAIL (spec section 8) — minimal but real: what changed, when ──
@@ -241,6 +249,7 @@ function edSave() {
   o.paymentMode = payInfo.paymentMode;
   o.cashAmt = payInfo.cashAmt;
   o.onlineAmt = payInfo.onlineAmt;
+  o.udharAmt = newUdharAmt;
 
   closeEditOrder();
   renderStock(); renderStockLog();

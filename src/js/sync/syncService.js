@@ -660,14 +660,16 @@ const SyncService = (function () {
       const items = (orderItemsByOrderId[o.id] || []).map((it, i) => ({ id: i + 1, type: it.type, qty: it.qty, eggs: (it.type === 'piece' ? it.qty : it.type === 'tray' ? it.qty * TE : it.qty * BE), ur: it.rate, amt: it.amount }));
       const created = new Date(o.created_at);
       const pmInfo = orderPayMap[id] || orderPayMap[String(id)];
-      const paymentMode = !o.is_udhar && pmInfo ? pmInfo.m : (o.is_udhar ? 'udhar' : 'cash');
-      const cashAmt = !o.is_udhar && pmInfo ? safeNum(pmInfo.c) : (o.is_udhar ? 0 : o.total_amount);
+      const isCashUdhar = !!(o.is_udhar && pmInfo && pmInfo.m === 'cash_udhar');
+      const paymentMode = isCashUdhar ? 'cash_udhar' : (!o.is_udhar && pmInfo ? pmInfo.m : (o.is_udhar ? 'udhar' : 'cash'));
+      const cashAmt = (isCashUdhar || (!o.is_udhar && pmInfo)) ? safeNum(pmInfo.c) : (o.is_udhar ? 0 : o.total_amount);
       const onlineAmt = !o.is_udhar && pmInfo ? safeNum(pmInfo.o) : 0;
+      const udharAmt = isCashUdhar ? Math.max(0, +(safeNum(o.total_amount) - cashAmt).toFixed(2)) : (o.is_udhar ? safeNum(o.total_amount) : 0);
       return {
         id, cname: o.customer_name, cphone: o.customer_phone || '', items,
         totalEggs: o.total_eggs, totalAmt: o.total_amount,
         paid: !o.is_udhar, isUdhar: !!o.is_udhar,
-        paymentMode, cashAmt, onlineAmt,
+        paymentMode, cashAmt, onlineAmt, udharAmt,
         ts: created.toLocaleString('en-IN'), isoDate: localIsoDate(created)
       };
     })).sort((a, b) => b.id - a.id);

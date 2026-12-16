@@ -158,7 +158,7 @@ function renderHist(){
   const tEggs=fl.reduce((s,o)=>s+safeNum(o.totalEggs),0);
   const tCash=fl.reduce((s,o)=>s+getOrderPayAmounts(o).cash,0);
   const tOnline=fl.reduce((s,o)=>s+getOrderPayAmounts(o).online,0);
-  const tUdhar=fl.filter(o=>o.isUdhar&&!o.paid).reduce((s,o)=>s+safeNum(o.totalAmt),0);
+  const tUdhar=fl.reduce((s,o)=>s+getOrderPayAmounts(o).udhar,0);
   const tBD=eggBD(tEggs);
   document.getElementById('hs-o').innerHTML=formatExpandableNumber(fl.length);
   document.getElementById('hs-bx').innerHTML=formatExpandableNumber(tBD.boxes);
@@ -178,16 +178,14 @@ function renderHist(){
   // itself is never touched here; this only controls what's rendered.
   const pageItems=fl.slice(0,histVisibleCount);
   document.getElementById('h-body').innerHTML=!fl.length
-    ?`<tr><td colspan="8" style="text-align:center;padding:1.5rem;color:var(--t3)">${lang==='hi'?'कोई ऑर्डर नहीं मिला':'No orders match filter'}</td></tr>`
+    ?`<tr><td colspan="7" style="text-align:center;padding:1.5rem;color:var(--t3)">${lang==='hi'?'कोई ऑर्डर नहीं मिला':'No orders match filter'}</td></tr>`
     :pageItems.map(o=>{
-      const bd=o.boxes!==undefined?o:eggBD(o.totalEggs);
       const sum=o.items.map(it=>formatIndianNumber(it.qty)+' '+tName(it.type)).join(', ');
       const sb=formatOrderPayBadge(o,false);
-      const bpArr=[];if(bd.boxes)bpArr.push('<strong>'+formatIndianNumber(bd.boxes)+'</strong> box');if(bd.trays)bpArr.push('<strong>'+formatIndianNumber(bd.trays)+'</strong> tray');if(bd.pieces)bpArr.push('<strong>'+formatIndianNumber(bd.pieces)+'</strong> pcs');
       const hasHist=Array.isArray(o.editHistory)&&o.editHistory.length;
       const editedBadge=hasHist?` <span class="badge" style="background:var(--s2);color:var(--t2);cursor:pointer" title="${lang==='hi'?'बदलाव देखने के लिए क्लिक करें':'Click to view changes'}" onclick="toggleOrderHistory(${o.id})">✎ ${lang==='hi'?'संपादित':'Edited'}</span>`:'';
       const expanded=_expandedHistOrders.has(o.id);
-      const histRow=(hasHist&&expanded)?`<tr><td colspan="8" style="background:var(--s2);padding:.6rem .9rem;font-size:11px;color:var(--t2)">
+      const histRow=(hasHist&&expanded)?`<tr><td colspan="7" style="background:var(--s2);padding:.6rem .9rem;font-size:11px;color:var(--t2)">
         ${o.editHistory.map(h=>`<div style="margin-bottom:4px"><strong>${h.ts}</strong><br>${h.changes.map(c=>'• '+c).join('<br>')}</div>`).join('')}
       </td></tr>`:'';
       return`<tr>
@@ -195,7 +193,6 @@ function renderHist(){
         <td><strong>${o.cname}</strong>${o.cphone?'<br><span style="font-size:11px;color:var(--t3)">'+o.cphone+'</span>':''}</td>
         <td style="font-size:11px;color:var(--t2);white-space:nowrap">${o.ts}</td>
         <td style="font-size:12px;color:var(--t2)">${sum}</td>
-        <td style="font-size:12px">${bpArr.join(' + ')||'—'}</td>
         <td style="font-weight:700;color:var(--acc)">${formatExpandableCurrency(safeNum(o.totalAmt))}</td>
         <td>${sb}</td>
         <td style="white-space:nowrap">

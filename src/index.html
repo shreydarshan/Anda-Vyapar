@@ -196,28 +196,6 @@
 
 <!-- ══ ORDERS ══ -->
 <div class="page" id="page-orders">
-  <div class="card" style="padding:.7rem 1rem;margin-bottom:.75rem">
-    <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px">
-      <span style="font-family:'Baloo 2',cursive;font-size:13px;font-weight:700;color:var(--t2)" class="tl" data-e="Quick Rates (₹)" data-h="त्वरित दरें (₹)">Quick Rates (₹)</span>
-      <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;flex:1;justify-content:flex-end">
-        <div style="display:flex;align-items:center;gap:4px">
-          <span style="font-size:12px;font-weight:600;color:var(--t2)" class="tl" data-e="Box" data-h="बॉक्स">Box</span>
-          <input type="text" inputmode="decimal" data-comma="dec" id="qo-rate-box" style="width:88px;height:30px;font-size:12px;padding:2px 6px" onkeydown="if(event.key==='Enter'){event.preventDefault();quickSetRate('box');}"/>
-          <button class="btn bg bsm" style="height:30px;padding:0 9px;font-size:11px" onclick="quickSetRate('box')"><span class="tl" data-e="Set" data-h="सेट">Set</span></button>
-        </div>
-        <div style="display:flex;align-items:center;gap:4px">
-          <span style="font-size:12px;font-weight:600;color:var(--t2)" class="tl" data-e="Tray" data-h="ट्रे">Tray</span>
-          <input type="text" inputmode="decimal" data-comma="dec" id="qo-rate-tray" style="width:80px;height:30px;font-size:12px;padding:2px 6px" onkeydown="if(event.key==='Enter'){event.preventDefault();quickSetRate('tray');}"/>
-          <button class="btn bg bsm" style="height:30px;padding:0 9px;font-size:11px" onclick="quickSetRate('tray')"><span class="tl" data-e="Set" data-h="सेट">Set</span></button>
-        </div>
-        <div style="display:flex;align-items:center;gap:4px">
-          <span style="font-size:12px;font-weight:600;color:var(--t2)" class="tl" data-e="Egg" data-h="अंडा">Egg</span>
-          <input type="text" inputmode="decimal" data-comma="dec" id="qo-rate-piece" style="width:72px;height:30px;font-size:12px;padding:2px 6px" onkeydown="if(event.key==='Enter'){event.preventDefault();quickSetRate('piece');}"/>
-          <button class="btn bg bsm" style="height:30px;padding:0 9px;font-size:11px" onclick="quickSetRate('piece')"><span class="tl" data-e="Set" data-h="सेट">Set</span></button>
-        </div>
-      </div>
-    </div>
-  </div>
   <div class="card">
     <div class="ctit"><span class="cico org">➕</span><span class="tl" data-e="New Order" data-h="नया ऑर्डर">New Order</span></div>
 
@@ -238,6 +216,7 @@
           <option value="no">Cash</option>
           <option value="online">Online</option>
           <option value="split">Cash + Online</option>
+          <option value="cash_udhar">Cash + Udhar</option>
           <option value="yes">Udhar</option>
         </select>
       </div>
@@ -249,7 +228,7 @@
           <label class="tl" data-e="Cash Amount (₹)" data-h="नकद राशि (₹)">Cash Amount (₹)</label>
           <input type="text" inputmode="decimal" data-comma="dec" id="pay-cash" oninput="onSplitPayInput('cash')"/>
         </div>
-        <div class="f" style="min-width:120px;flex:1">
+        <div class="f" id="pay-online-wrap" style="min-width:120px;flex:1">
           <label class="tl" data-e="Online Amount (₹)" data-h="ऑनलाइन राशि (₹)">Online Amount (₹)</label>
           <input type="text" inputmode="decimal" data-comma="dec" id="pay-online" oninput="onSplitPayInput('online')"/>
         </div>
@@ -347,6 +326,30 @@
     </div>
   </div>
 
+  <!-- QUICK RATES (below New Order so billing stays at the top) -->
+  <div class="card" style="padding:.7rem 1rem;margin-bottom:.75rem">
+    <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px">
+      <span style="font-family:'Baloo 2',cursive;font-size:13px;font-weight:700;color:var(--t2)" class="tl" data-e="Quick Rates (₹)" data-h="त्वरित दरें (₹)">Quick Rates (₹)</span>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;flex:1;justify-content:flex-end">
+        <div style="display:flex;align-items:center;gap:4px">
+          <span style="font-size:12px;font-weight:600;color:var(--t2)" class="tl" data-e="Box" data-h="बॉक्स">Box</span>
+          <input type="text" inputmode="decimal" data-comma="dec" id="qo-rate-box" style="width:88px;height:30px;font-size:12px;padding:2px 6px" onkeydown="if(event.key==='Enter'){event.preventDefault();quickSetRate('box');}"/>
+          <button class="btn bg bsm" style="height:30px;padding:0 9px;font-size:11px" onclick="quickSetRate('box')"><span class="tl" data-e="Set" data-h="सेट">Set</span></button>
+        </div>
+        <div style="display:flex;align-items:center;gap:4px">
+          <span style="font-size:12px;font-weight:600;color:var(--t2)" class="tl" data-e="Tray" data-h="ट्रे">Tray</span>
+          <input type="text" inputmode="decimal" data-comma="dec" id="qo-rate-tray" style="width:80px;height:30px;font-size:12px;padding:2px 6px" onkeydown="if(event.key==='Enter'){event.preventDefault();quickSetRate('tray');}"/>
+          <button class="btn bg bsm" style="height:30px;padding:0 9px;font-size:11px" onclick="quickSetRate('tray')"><span class="tl" data-e="Set" data-h="सेट">Set</span></button>
+        </div>
+        <div style="display:flex;align-items:center;gap:4px">
+          <span style="font-size:12px;font-weight:600;color:var(--t2)" class="tl" data-e="Egg" data-h="अंडा">Egg</span>
+          <input type="text" inputmode="decimal" data-comma="dec" id="qo-rate-piece" style="width:72px;height:30px;font-size:12px;padding:2px 6px" onkeydown="if(event.key==='Enter'){event.preventDefault();quickSetRate('piece');}"/>
+          <button class="btn bg bsm" style="height:30px;padding:0 9px;font-size:11px" onclick="quickSetRate('piece')"><span class="tl" data-e="Set" data-h="सेट">Set</span></button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- HISTORY -->
   <div class="card">
     <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:.85rem;flex-wrap:wrap;gap:8px">
@@ -412,7 +415,6 @@
             <th class="tl" data-e="Customer" data-h="ग्राहक">Customer</th>
             <th class="tl" data-e="Date & Time" data-h="तारीख">Date & Time</th>
             <th class="tl" data-e="Items" data-h="आइटम">Items</th>
-            <th class="tl" data-e="Boxes / Trays / Pcs" data-h="बॉक्स/ट्रे/पीस">Boxes / Trays / Pcs</th>
             <th class="tl" data-e="Amount" data-h="राशि">Amount</th>
             <th class="tl" data-e="Type" data-h="प्रकार">Type</th>
             <th class="tl" data-e="Slip" data-h="पर्ची">Slip</th>
@@ -851,12 +853,17 @@
         <label class="tl" data-e="Vehicle No. (optional)" data-h="गाड़ी नंबर (वैकल्पिक)">Vehicle No. (optional)</label>
         <input type="text" id="ps-vehicle"/>
       </div>
+      <div class="f" style="min-width:130px;max-width:165px">
+        <label class="tl" data-e="Date" data-h="तारीख">Date</label>
+        <input type="date" id="ps-date"/>
+      </div>
       <div class="f" style="min-width:140px;max-width:195px">
         <label class="tl" data-e="Payment" data-h="भुगतान">Payment</label>
         <select id="ps-pay-mode" onchange="onPartyPayModeChange()">
           <option value="no">Cash</option>
           <option value="online">Online</option>
           <option value="split">Cash + Online</option>
+          <option value="cash_udhar">Cash + Udhar</option>
           <option value="yes">Udhar</option>
           <option value="udhar_split">Cash / Online + Udhar</option>
         </select>
@@ -869,7 +876,7 @@
           <label class="tl" data-e="Cash Amount (₹)" data-h="नकद राशि (₹)">Cash Amount (₹)</label>
           <input type="text" inputmode="decimal" data-comma="dec" id="ps-pay-cash" oninput="onPartySplitInput('cash')"/>
         </div>
-        <div class="f" style="min-width:120px;flex:1">
+        <div class="f" id="ps-pay-online-wrap" style="min-width:120px;flex:1">
           <label class="tl" data-e="Online Amount (₹)" data-h="ऑनलाइन राशि (₹)">Online Amount (₹)</label>
           <input type="text" inputmode="decimal" data-comma="dec" id="ps-pay-online" oninput="onPartySplitInput('online')"/>
         </div>
@@ -877,7 +884,7 @@
       </div>
     </div>
 
-    <div style="display:grid;grid-template-columns:1fr 1fr 1fr 1fr auto;gap:9px;align-items:flex-end;flex-wrap:wrap">
+    <div style="display:grid;grid-template-columns:1fr 1fr 1.35fr 1fr auto;gap:9px;align-items:flex-end;flex-wrap:wrap">
       <div>
         <label class="tl" data-e="Item Type" data-h="आइटम प्रकार">Item Type</label>
         <select id="ps-type" onchange="calcPartySaleAmt()">
@@ -891,8 +898,14 @@
         <input type="text" inputmode="numeric" data-comma="int" id="ps-qty" oninput="calcPartySaleAmt()"/>
       </div>
       <div>
-        <label class="tl" data-e="Rate per Egg (₹)" data-h="दर प्रति अंडा (₹)">Rate per Egg (₹)</label>
-        <input type="text" inputmode="decimal" data-comma="dec" id="ps-rate" oninput="calcPartySaleAmt()"/>
+        <label class="tl" data-e="Rate (₹)" data-h="दर (₹)">Rate (₹)</label>
+        <div style="display:flex;gap:5px">
+          <input type="text" inputmode="decimal" data-comma="dec" id="ps-rate" oninput="calcPartySaleAmt()" style="flex:1;min-width:0"/>
+          <select id="ps-rate-unit" onchange="calcPartySaleAmt()" style="width:92px;flex:0 0 auto;padding:0 6px">
+            <option value="egg">Per Egg</option>
+            <option value="box">Per Box</option>
+          </select>
+        </div>
       </div>
       <div>
         <label class="tl" data-e="Total Amount" data-h="कुल राशि">Total Amount</label>
@@ -1011,6 +1024,7 @@
           <option value="no">Cash</option>
           <option value="online">Online</option>
           <option value="split">Cash + Online</option>
+          <option value="cash_udhar">Cash + Udhar</option>
           <option value="yes">Udhar</option>
         </select>
       </div>
@@ -1021,7 +1035,7 @@
           <label class="tl" data-e="Cash Amount (₹)" data-h="नकद राशि (₹)">Cash Amount (₹)</label>
           <input type="text" inputmode="decimal" data-comma="dec" id="edord-pay-cash" oninput="onEdSplitPayInput('cash')" style="margin-top:4px;height:34px"/>
         </div>
-        <div style="flex:1;min-width:110px">
+        <div id="edord-pay-online-wrap" style="flex:1;min-width:110px">
           <label class="tl" data-e="Online Amount (₹)" data-h="ऑनलाइन राशि (₹)">Online Amount (₹)</label>
           <input type="text" inputmode="decimal" data-comma="dec" id="edord-pay-online" oninput="onEdSplitPayInput('online')" style="margin-top:4px;height:34px"/>
         </div>
@@ -1195,8 +1209,12 @@
         <label class="tl" data-e="Vehicle No. (optional)" data-h="गाड़ी नंबर">Vehicle No. (optional)</label>
         <input type="text" id="edps-vehicle" style="margin-top:4px"/>
       </div>
+      <div style="flex:1;min-width:120px">
+        <label class="tl" data-e="Date" data-h="तारीख">Date</label>
+        <input type="date" id="edps-date" style="margin-top:4px"/>
+      </div>
     </div>
-    <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-bottom:.7rem">
+    <div style="display:grid;grid-template-columns:1fr 1fr 1.4fr;gap:8px;margin-bottom:.7rem">
       <div>
         <label class="tl" data-e="Item Type" data-h="प्रकार">Item Type</label>
         <select id="edps-type" style="margin-top:4px" onchange="calcEditPartySaleAmt()">
@@ -1210,8 +1228,14 @@
         <input type="text" inputmode="numeric" data-comma="int" id="edps-qty" style="margin-top:4px" oninput="calcEditPartySaleAmt()"/>
       </div>
       <div>
-        <label class="tl" data-e="Rate per Egg (₹)" data-h="दर प्रति अंडा (₹)">Rate per Egg (₹)</label>
-        <input type="text" inputmode="decimal" data-comma="dec" id="edps-rate" style="margin-top:4px" oninput="calcEditPartySaleAmt()"/>
+        <label class="tl" data-e="Rate (₹)" data-h="दर (₹)">Rate (₹)</label>
+        <div style="display:flex;gap:4px;margin-top:4px">
+          <input type="text" inputmode="decimal" data-comma="dec" id="edps-rate" style="flex:1;min-width:0" oninput="calcEditPartySaleAmt()"/>
+          <select id="edps-rate-unit" onchange="calcEditPartySaleAmt()" style="width:86px;flex:0 0 auto;padding:0 5px">
+            <option value="egg">Per Egg</option>
+            <option value="box">Per Box</option>
+          </select>
+        </div>
       </div>
     </div>
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:.7rem;padding:6px 10px;background:var(--s2);border-radius:6px;font-size:12px">
@@ -1224,6 +1248,7 @@
         <option value="no">Cash</option>
         <option value="online">Online</option>
         <option value="split">Cash + Online</option>
+        <option value="cash_udhar">Cash + Udhar</option>
         <option value="yes">Udhar</option>
         <option value="udhar_split">Cash / Online + Udhar</option>
       </select>
@@ -1234,7 +1259,7 @@
           <label class="tl" data-e="Cash Amount (₹)" data-h="नकद राशि (₹)">Cash Amount (₹)</label>
           <input type="text" inputmode="decimal" data-comma="dec" id="edps-pay-cash" oninput="onEditPartySplitInput('cash')"/>
         </div>
-        <div class="f" style="min-width:120px;flex:1">
+        <div class="f" id="edps-pay-online-wrap" style="min-width:120px;flex:1">
           <label class="tl" data-e="Online Amount (₹)" data-h="ऑनलाइन राशि (₹)">Online Amount (₹)</label>
           <input type="text" inputmode="decimal" data-comma="dec" id="edps-pay-online" oninput="onEditPartySplitInput('online')"/>
         </div>

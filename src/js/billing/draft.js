@@ -239,11 +239,21 @@ function getDraftPayTotal() {
 }
 
 function onSplitPayInput(source) {
-  syncSplitPayInputs(source, getDraftPayTotal(), 'pay-cash', 'pay-online', 'split-pay-status');
+  const mode = (document.getElementById('order-udhar') || {}).value || 'no';
+  if (mode === 'cash_udhar') {
+    syncCashUdharInput(getDraftPayTotal(), 'pay-cash', 'split-pay-status');
+  } else {
+    syncSplitPayInputs(source, getDraftPayTotal(), 'pay-cash', 'pay-online', 'split-pay-status');
+  }
 }
 
 function updateSplitPayStatus() {
-  syncSplitPayInputs(null, getDraftPayTotal(), 'pay-cash', 'pay-online', 'split-pay-status');
+  const mode = (document.getElementById('order-udhar') || {}).value || 'no';
+  if (mode === 'cash_udhar') {
+    syncCashUdharInput(getDraftPayTotal(), 'pay-cash', 'split-pay-status');
+  } else {
+    syncSplitPayInputs(null, getDraftPayTotal(), 'pay-cash', 'pay-online', 'split-pay-status');
+  }
 }
 
 function clearDraft() {
@@ -276,7 +286,7 @@ let _placingOrder = false;
 function placeOrder() {
   if (_placingOrder) return; // Enter, Enter -> second press is ignored
   const paySelect = document.getElementById('order-udhar').value;
-  const isU = paySelect === 'yes';
+  const isU = paySelect === 'yes' || paySelect === 'cash_udhar';
   const cn = document.getElementById('cname').value.trim();
   if (isU && !cn) { toast(lang === 'hi' ? 'उधार के लिए नाम अनिवार्य है' : 'Customer name required for Udhar', 'te'); return; }
   if (!di.length) { toast(lang === 'hi' ? 'कम से कम एक आइटम जोड़ें' : 'Add at least one item', 'te'); return; }
@@ -340,16 +350,18 @@ function placeOrder() {
         boxes: bd.boxes, trays: bd.trays, pieces: bd.pieces,
         paid: payInfo.paid, isUdhar: payInfo.isUdhar,
         paymentMode: payInfo.paymentMode, cashAmt: payInfo.cashAmt, onlineAmt: payInfo.onlineAmt,
+        udharAmt: payInfo.udharAmt != null ? payInfo.udharAmt : (payInfo.isUdhar ? totalAmt : 0),
         ts: nowStr(), isoDate: isoToday()
       };
       orders.unshift(o); // local commit — this line IS the atomic save point
       document.getElementById('order-count').textContent = orders.length;
       deductStock(totalEggs, counter, cn);
-      if (isU && cn) {
+      const udharPortion = payInfo.udharAmt != null ? payInfo.udharAmt : (payInfo.isUdhar ? totalAmt : 0);
+      if (payInfo.isUdhar && udharPortion > 0 && cn) {
         if (!udhar[cn]) udhar[cn] = { entries: [], total: 0, settlements: [] };
         const iDesc = o.items.map(it => formatIndianNumber(it.qty) + ' ' + tName(it.type)).join(', ');
-        udhar[cn].entries.unshift({ orderId: counter, amt: totalAmt, itemDesc: iDesc, boxes: bd.boxes, trays: bd.trays, pieces: bd.pieces, totalEggs, ts: o.ts, settled: false });
-        udhar[cn].total += totalAmt;
+        udhar[cn].entries.unshift({ orderId: counter, amt: udharPortion, itemDesc: iDesc, boxes: bd.boxes, trays: bd.trays, pieces: bd.pieces, totalEggs, ts: o.ts, settled: false });
+        udhar[cn].total += udharPortion;
         updUdharCount(); refreshUdharDatalist();
       }
       clearDraft(); renderHist();

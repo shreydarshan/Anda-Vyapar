@@ -137,6 +137,7 @@ function sanitizeOrder(o) {
 
 function getOrderPayMode(o) {
   if (!o) return 'cash';
+  if (o.paymentMode === 'cash_udhar' && o.isUdhar) return 'cash_udhar';
   if (o.isUdhar) return 'udhar';
   if (o.paymentMode === 'online' || o.paymentMode === 'split') return o.paymentMode;
   return 'cash';
@@ -145,17 +146,31 @@ function getOrderPayMode(o) {
 function getOrderPayAmounts(o) {
   if (!o) return { cash: 0, online: 0, udhar: 0 };
   const total = safeNum(o.totalAmt);
-  if (o.isUdhar) return { cash: 0, online: 0, udhar: o.paid ? 0 : total };
   const mode = getOrderPayMode(o);
+  if (mode === 'cash_udhar') {
+    const cash = safeNum(o.cashAmt);
+    const udhar = o.paid ? 0 : (o.udharAmt != null ? safeNum(o.udharAmt) : Math.max(0, +(total - cash).toFixed(2)));
+    return { cash, online: 0, udhar };
+  }
+  if (o.isUdhar) return { cash: 0, online: 0, udhar: o.paid ? 0 : total };
   if (mode === 'online') return { cash: 0, online: total, udhar: 0 };
   if (mode === 'split') return { cash: safeNum(o.cashAmt), online: safeNum(o.onlineAmt), udhar: 0 };
   return { cash: total, online: 0, udhar: 0 };
 }
 
 function formatOrderPayLabel(o) {
+  const mode = getOrderPayMode(o);
+  if (mode === 'cash_udhar') {
+    const pa = getOrderPayAmounts(o);
+    if (!o.paid) {
+      return (lang === 'hi' ? 'नकद ' : 'Cash ') + formatIndianCurrency(pa.cash)
+        + ' + ' + (lang === 'hi' ? 'उधार ' : 'Udhar ') + formatIndianCurrency(pa.udhar);
+    }
+    return (lang === 'hi' ? 'नकद ' : 'Cash ') + formatIndianCurrency(pa.cash)
+      + ' + ' + (lang === 'hi' ? 'भुगतान' : 'Paid');
+  }
   if (o.isUdhar && !o.paid) return lang === 'hi' ? 'उधार' : 'Udhar';
   if (o.isUdhar) return lang === 'hi' ? 'भुगतान' : 'Paid';
-  const mode = getOrderPayMode(o);
   if (mode === 'online') return lang === 'hi' ? 'ऑनलाइन' : 'Online';
   if (mode === 'split') {
     const pa = getOrderPayAmounts(o);
@@ -303,9 +318,60 @@ function syncSplitPayInputs(source, total, cashId, onlineId, statusId) {
   }
 }
 
+function syncCashUdharInput(total, cashId, statusId) {
+  const cashEl = document.getElementById(cashId);
+  const statusEl = document.getElementById(statusId);
+  if (!cashEl || !statusEl) return;
+  const tot = +(Number(total) || 0).toFixed(2);
+  if (!(tot > 0)) {
+    statusEl.style.color = 'var(--t2)';
+    statusEl.textContent = lang === 'hi' ? 'राशि देखने के लिए आइटम जोड़ें' : 'Add items to see total';
+    return;
+  }
+  const c = cashEl.value === '' ? 0 : parseNumField(cashEl.value);
+  if (!Number.isFinite(c) || c < 0) {
+    statusEl.style.color = 'var(--red)';
+    statusEl.textContent = lang === 'hi' ? 'सही नकद राशि डालें' : 'Enter valid Cash amount';
+    return;
+  }
+  const udharRem = +(tot - c).toFixed(2);
+  if (udharRem < -0.01) {
+    statusEl.style.color = 'var(--red)';
+    statusEl.textContent = lang === 'hi'
+      ? `नकद (${formatIndianCurrency(c)}) कुल (${formatIndianCurrency(tot)}) से ज्यादा है`
+      : `Cash (${formatIndianCurrency(c)}) exceeds total (${formatIndianCurrency(tot)})`;
+  } else if (Math.abs(udharRem) <= 0.01) {
+    statusEl.style.color = 'var(--grn)';
+    statusEl.textContent = lang === 'hi' ? '✓ पूरा नकद भुगतान (उधार: ₹0)' : '✓ Full Cash paid (Udhar: ₹0)';
+  } else {
+    statusEl.style.color = 'var(--pur)';
+    statusEl.textContent = (lang === 'hi' ? 'बाकी उधार: ' : 'Udhar (Pending): ') + formatIndianCurrency(udharRem);
+  }
+}
+
 function resolveOrderPayment(modeVal, totalAmt, cashId, onlineId) {
-  if (modeVal === 'yes') return { ok: true, isUdhar: true, paid: false, paymentMode: 'udhar', cashAmt: 0, onlineAmt: 0 };
-  if (modeVal === 'online') return { ok: true, isUdhar: false, paid: true, paymentMode: 'online', cashAmt: 0, onlineAmt: totalAmt };
+  if (modeVal === 'yes') return { ok: true, isUdhar: true, paid: false, paymentMode: 'udhar', cashAmt: 0, onlineAmt: 0, udharAmt: totalAmt };
+  if (modeVal === 'online') return { ok: true, isUdhar: false, paid: true, paymentMode: 'online', cashAmt: 0, onlineAmt: totalAmt, udharAmt: 0 };
+  if (modeVal === 'cash_udhar') {
+    const cashEl = document.getElementById(cashId);
+    const c = (cashEl && cashEl.value !== '') ? parseNumField(cashEl.value) : 0;
+    if (!Number.isFinite(c) || c < 0) {
+      return { ok: false, error: lang === 'hi' ? 'सही नकद राशि डालें' : 'Enter a valid Cash amount' };
+    }
+    const cashAmt = +c.toFixed(2);
+    if (cashAmt > totalAmt + 0.01) {
+      return {
+        ok: false,
+        error: lang === 'hi'
+          ? `नकद (${formatIndianCurrency(cashAmt)}) कुल बिल (${formatIndianCurrency(totalAmt)}) से ज्यादा नहीं हो सकता`
+          : `Cash (${formatIndianCurrency(cashAmt)}) cannot exceed bill total (${formatIndianCurrency(totalAmt)})`
+      };
+    }
+    const udharAmt = Math.max(0, +(totalAmt - cashAmt).toFixed(2));
+    if (udharAmt <= 0.01) return { ok: true, isUdhar: false, paid: true, paymentMode: 'cash', cashAmt: totalAmt, onlineAmt: 0, udharAmt: 0 };
+    if (cashAmt <= 0.01) return { ok: true, isUdhar: true, paid: false, paymentMode: 'udhar', cashAmt: 0, onlineAmt: 0, udharAmt: totalAmt };
+    return { ok: true, isUdhar: true, paid: false, paymentMode: 'cash_udhar', cashAmt, onlineAmt: 0, udharAmt };
+  }
   if (modeVal === 'split') {
     const cashEl = document.getElementById(cashId);
     const onlineEl = document.getElementById(onlineId);
@@ -324,11 +390,11 @@ function resolveOrderPayment(modeVal, totalAmt, cashId, onlineId) {
     }
     const cashAmt = +c.toFixed(2);
     const onlineAmt = +o.toFixed(2);
-    if (cashAmt === 0) return { ok: true, isUdhar: false, paid: true, paymentMode: 'online', cashAmt: 0, onlineAmt: totalAmt };
-    if (onlineAmt === 0) return { ok: true, isUdhar: false, paid: true, paymentMode: 'cash', cashAmt: totalAmt, onlineAmt: 0 };
-    return { ok: true, isUdhar: false, paid: true, paymentMode: 'split', cashAmt, onlineAmt };
+    if (cashAmt === 0) return { ok: true, isUdhar: false, paid: true, paymentMode: 'online', cashAmt: 0, onlineAmt: totalAmt, udharAmt: 0 };
+    if (onlineAmt === 0) return { ok: true, isUdhar: false, paid: true, paymentMode: 'cash', cashAmt: totalAmt, onlineAmt: 0, udharAmt: 0 };
+    return { ok: true, isUdhar: false, paid: true, paymentMode: 'split', cashAmt, onlineAmt, udharAmt: 0 };
   }
-  return { ok: true, isUdhar: false, paid: true, paymentMode: 'cash', cashAmt: totalAmt, onlineAmt: 0 };
+  return { ok: true, isUdhar: false, paid: true, paymentMode: 'cash', cashAmt: totalAmt, onlineAmt: 0, udharAmt: 0 };
 }
 
 function sanitizeOrders(arr) {

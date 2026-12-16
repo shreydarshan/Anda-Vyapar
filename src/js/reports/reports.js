@@ -18,8 +18,9 @@ function renderReport(){
     d.orders.push(o);d.eggs+=safeNum(o.totalEggs);d.amt+=safeNum(o.totalAmt);
     const pa=getOrderPayAmounts(o);
     d.cash+=pa.cash; d.online+=pa.online;
-    if(o.isUdhar&&o.paid) d.settled+=safeNum(o.totalAmt);
-    if(o.paid)d.paid+=safeNum(o.totalAmt);else d.pend+=safeNum(o.totalAmt);
+    if(o.isUdhar&&o.paid) d.settled+=safeNum(o.udharAmt!=null?o.udharAmt:o.totalAmt);
+    if(o.paid) d.paid+=safeNum(o.totalAmt);
+    else { d.paid+=pa.cash+pa.online; d.pend+=pa.udhar; }
   });
   (partySales||[]).forEach(s=>{
     const d = ensureDay(s.isoDate||'Unknown');

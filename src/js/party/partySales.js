@@ -13,23 +13,47 @@ function formatVehicleNo(raw) {
   return m ? `${m[1]} ${m[2]}` : v;
 }
 
+function ensurePartyDateDefault() {
+  const el = document.getElementById('ps-date');
+  if (el && !el.value) el.value = isoToday();
+}
+
+function formatPartySaleTs(isoDateStr) {
+  if (!isoDateStr || isoDateStr === isoToday()) return nowStr();
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDateStr);
+  if (!m) return nowStr();
+  const now = new Date();
+  const d = new Date(parseInt(m[1], 10), parseInt(m[2], 10) - 1, parseInt(m[3], 10), now.getHours(), now.getMinutes(), now.getSeconds());
+  return d.toLocaleString('en-IN');
+}
+
 function getPartySaleCalcFrom(prefix) {
   const typeEl = document.getElementById(prefix + '-type');
   const qtyEl = document.getElementById(prefix + '-qty');
   const rateEl = document.getElementById(prefix + '-rate');
+  const unitEl = document.getElementById(prefix + '-rate-unit');
   const type = typeEl ? typeEl.value : 'box';
+  const rateUnit = unitEl ? unitEl.value : 'egg';
   const qtyRaw = qtyEl ? qtyEl.value : '';
   const rateRaw = rateEl ? rateEl.value : '';
   const qty = validQtyField(qtyRaw);
-  const rate = parseNumField(rateRaw);
+  const enteredRate = parseNumField(rateRaw);
   const eggs = (qty && qty > 0) ? eFor(type, qty) : 0;
-  const total = (eggs > 0 && Number.isFinite(rate) && rate > 0 && rate <= MAX_RATE_PER_EGG)
-    ? +(eggs * rate).toFixed(2)
+  const maxRate = rateUnit === 'box' ? MAX_RATE_PER_EGG * BE : MAX_RATE_PER_EGG;
+  const rate = Number.isFinite(enteredRate)
+    ? (rateUnit === 'box' ? +(enteredRate / BE).toFixed(6) : enteredRate)
+    : NaN;
+  const total = (eggs > 0 && Number.isFinite(enteredRate) && enteredRate > 0 && enteredRate <= maxRate)
+    ? (rateUnit === 'box' ? +((eggs / BE) * enteredRate).toFixed(2) : +(eggs * enteredRate).toFixed(2))
     : 0;
-  return { type, qtyRaw, rateRaw, qty, rate, eggs, total };
+  return { type, rateUnit, qtyRaw, rateRaw, qty, enteredRate, rate, maxRate, eggs, total };
 }
 
 function syncPartyPayInputs(source, modeVal, total, cashId, onlineId, statusId) {
+  if (modeVal === 'cash_udhar') {
+    syncCashUdharInput(total, cashId, statusId);
+    return;
+  }
   if (modeVal === 'split') {
     syncSplitPayInputs(source, total, cashId, onlineId, statusId);
     return;
@@ -72,6 +96,11 @@ function resolvePartyPayment(modeVal, totalAmt, cashId, onlineId) {
   if (modeVal === 'yes') {
     return { ok: true, paymentMode: 'udhar', cashAmt: 0, onlineAmt: 0, udharAmt: totalAmt };
   }
+  if (modeVal === 'cash_udhar') {
+    const res = resolveOrderPayment('cash_udhar', totalAmt, cashId, onlineId);
+    if (!res.ok) return res;
+    return { ok: true, paymentMode: res.paymentMode, cashAmt: res.cashAmt, onlineAmt: 0, udharAmt: res.udharAmt != null ? res.udharAmt : 0 };
+  }
   if (modeVal === 'udhar_split') {
     const cashEl = document.getElementById(cashId);
     const onlineEl = document.getElementById(onlineId);
@@ -112,14 +141,14 @@ function calcPartySaleAmt() {
   const det = document.getElementById('ps-preview-detail');
   const warn = document.getElementById('ps-warn');
 
-  if (c.rateRaw && (!Number.isFinite(c.rate) || c.rate <= 0 || c.rate > MAX_RATE_PER_EGG)) {
+  if (c.rateRaw && (!Number.isFinite(c.enteredRate) || c.enteredRate <= 0 || c.enteredRate > c.maxRate)) {
     if (el) el.textContent = '₹ —';
     if (det) det.textContent = '';
     if (warn) {
       warn.style.display = 'block';
       warn.textContent = lang === 'hi'
-        ? `दर ₹0.01 और ₹${formatIndianNumber(MAX_RATE_PER_EGG)} के बीच होनी चाहिए`
-        : `Rate per egg must be between ₹0.01 and ₹${formatIndianNumber(MAX_RATE_PER_EGG)}`;
+        ? `दर ₹0.01 और ₹${formatIndianNumber(c.maxRate)} के बीच होनी चाहिए`
+        : `Rate must be between ₹0.01 and ₹${formatIndianNumber(c.maxRate)}`;
     }
     return;
   }
@@ -142,7 +171,8 @@ function calcPartySaleAmt() {
   } else {
     if (el) el.innerHTML = formatExpandableCurrency(c.total);
     if (det) {
-      det.textContent = formatIndianNumber(c.qty) + ' ' + tName(c.type) + ' @ ₹' + trimTrailingZeros(formatIndianNumber(c.rate, 2)) + '/' + (lang === 'hi' ? 'अंडा' : 'egg') + ' = ' + formatIndianCurrency(c.total);
+      const unitLbl = c.rateUnit === 'box' ? (lang === 'hi' ? 'बॉक्स' : 'box') : (lang === 'hi' ? 'अंडा' : 'egg');
+      det.textContent = formatIndianNumber(c.qty) + ' ' + tName(c.type) + ' @ ₹' + trimTrailingZeros(formatIndianNumber(c.enteredRate, 2)) + '/' + unitLbl + ' = ' + formatIndianCurrency(c.total);
     }
   }
 
@@ -153,8 +183,10 @@ function calcPartySaleAmt() {
 function onPartyPayModeChange() {
   const mode = (document.getElementById('ps-pay-mode') || {}).value || 'no';
   const row = document.getElementById('ps-split-row');
-  const showSplit = (mode === 'split' || mode === 'udhar_split');
+  const onlineWrap = document.getElementById('ps-pay-online-wrap');
+  const showSplit = (mode === 'split' || mode === 'udhar_split' || mode === 'cash_udhar');
   if (row) row.style.display = showSplit ? 'block' : 'none';
+  if (onlineWrap) onlineWrap.style.display = (mode === 'split' || mode === 'udhar_split') ? '' : 'none';
   if (showSplit) {
     const c = getPartySaleCalcFrom('ps');
     syncPartyPayInputs(null, mode, c.total, 'ps-pay-cash', 'ps-pay-online', 'ps-split-status');
@@ -272,10 +304,10 @@ async function addPartySale() {
     warnEl.style.display = 'block';
     return;
   }
-  if (!Number.isFinite(c.rate) || c.rate <= 0 || c.rate > MAX_RATE_PER_EGG) {
+  if (!Number.isFinite(c.enteredRate) || c.enteredRate <= 0 || c.enteredRate > c.maxRate) {
     warnEl.textContent = lang === 'hi'
-      ? `दर ₹0.01 और ₹${formatIndianNumber(MAX_RATE_PER_EGG)} के बीच होनी चाहिए`
-      : `Rate per egg must be between ₹0.01 and ₹${formatIndianNumber(MAX_RATE_PER_EGG)}`;
+      ? `दर ₹0.01 और ₹${formatIndianNumber(c.maxRate)} के बीच होनी चाहिए`
+      : `Rate must be between ₹0.01 and ₹${formatIndianNumber(c.maxRate)}`;
     warnEl.style.display = 'block';
     return;
   }
@@ -296,12 +328,20 @@ async function addPartySale() {
     return;
   }
 
+  const dateEl = document.getElementById('ps-date');
+  const rawDate = dateEl ? dateEl.value : '';
+  if (rawDate && !isValidCalendarDate(rawDate)) {
+    warnEl.textContent = invalidDateMessage(rawDate);
+    warnEl.style.display = 'block';
+    return;
+  }
+
   warnEl.style.display = 'none';
   _addingPartySale = true;
   try {
     const bd = eggBD(c.eggs);
-    const ts = nowStr();
-    const isoDate = isoToday();
+    const isoDate = (rawDate && isValidCalendarDate(rawDate)) ? rawDate : isoToday();
+    const ts = formatPartySaleTs(isoDate);
     const sale = {
       id: Date.now() + Math.floor(Math.random() * 1000),
       partyName,
@@ -310,6 +350,8 @@ async function addPartySale() {
       type: c.type,
       qty: c.qty,
       ratePerEgg: c.rate,
+      rateUnit: c.rateUnit,
+      enteredRate: c.enteredRate,
       eggs: c.eggs,
       boxes: bd.boxes,
       trays: bd.trays,
@@ -340,6 +382,9 @@ async function addPartySale() {
       const el = document.getElementById(id);
       if (el) el.value = '';
     });
+    if (dateEl) dateEl.value = isoToday();
+    const unitEl = document.getElementById('ps-rate-unit');
+    if (unitEl) unitEl.value = 'egg';
     const modeEl = document.getElementById('ps-pay-mode');
     if (modeEl) modeEl.value = 'no';
     onPartyPayModeChange();
@@ -379,12 +424,16 @@ function openEditPartySale(id) {
   document.getElementById('edps-name').value = s.partyName || '';
   document.getElementById('edps-phone').value = s.phone || '';
   document.getElementById('edps-vehicle').value = s.vehicleNo || '';
+  const edDateEl = document.getElementById('edps-date');
+  if (edDateEl) edDateEl.value = s.isoDate || isoToday();
   document.getElementById('edps-type').value = s.type || 'box';
+  const edUnitEl = document.getElementById('edps-rate-unit');
+  if (edUnitEl) edUnitEl.value = s.rateUnit || 'egg';
   document.getElementById('edps-qty').value = ''; setCommaInputVal('edps-qty', s.qty || '');
-  setCommaInputVal('edps-rate', s.ratePerEgg || '');
+  setCommaInputVal('edps-rate', s.enteredRate != null ? s.enteredRate : (s.ratePerEgg || ''));
 
   const modeSelect = s.paymentMode === 'udhar' ? 'yes'
-    : (s.paymentMode === 'udhar_split' || s.paymentMode === 'split' || s.paymentMode === 'online') ? s.paymentMode
+    : (s.paymentMode === 'cash_udhar' || s.paymentMode === 'udhar_split' || s.paymentMode === 'split' || s.paymentMode === 'online') ? s.paymentMode
     : 'no';
   document.getElementById('edps-pay-mode').value = modeSelect;
   setCommaInputVal('edps-pay-cash', s.cashAmt > 0 ? s.cashAmt : '');
@@ -411,8 +460,10 @@ function calcEditPartySaleAmt() {
 function onEditPartyPayModeChange() {
   const mode = (document.getElementById('edps-pay-mode') || {}).value || 'no';
   const row = document.getElementById('edps-split-row');
-  const showSplit = (mode === 'split' || mode === 'udhar_split');
+  const onlineWrap = document.getElementById('edps-pay-online-wrap');
+  const showSplit = (mode === 'split' || mode === 'udhar_split' || mode === 'cash_udhar');
   if (row) row.style.display = showSplit ? 'block' : 'none';
+  if (onlineWrap) onlineWrap.style.display = (mode === 'split' || mode === 'udhar_split') ? '' : 'none';
   if (showSplit) {
     const c = getPartySaleCalcFrom('edps');
     syncPartyPayInputs(null, mode, c.total, 'edps-pay-cash', 'edps-pay-online', 'edps-split-status');
@@ -436,9 +487,17 @@ function saveEditPartySale() {
   const vehicleNo = formatVehicleNo(document.getElementById('edps-vehicle').value);
   const c = getPartySaleCalcFrom('edps');
 
+  const edDateEl = document.getElementById('edps-date');
+  const rawDate = edDateEl ? edDateEl.value : '';
+  if (rawDate && !isValidCalendarDate(rawDate)) {
+    warnEl.textContent = invalidDateMessage(rawDate);
+    warnEl.style.display = 'block';
+    return;
+  }
+
   if (!partyName) { warnEl.textContent = lang === 'hi' ? 'पार्टी का नाम डालें' : 'Enter a party name'; warnEl.style.display = 'block'; return; }
   if (!c.qty || c.qty <= 0) { warnEl.textContent = lang === 'hi' ? 'सही मात्रा डालें' : 'Enter valid quantity'; warnEl.style.display = 'block'; return; }
-  if (!Number.isFinite(c.rate) || c.rate <= 0 || c.rate > MAX_RATE_PER_EGG) { warnEl.textContent = lang === 'hi' ? 'सही दर डालें' : 'Enter valid rate'; warnEl.style.display = 'block'; return; }
+  if (!Number.isFinite(c.enteredRate) || c.enteredRate <= 0 || c.enteredRate > c.maxRate) { warnEl.textContent = lang === 'hi' ? 'सही दर डालें' : 'Enter valid rate'; warnEl.style.display = 'block'; return; }
 
   const available = stock.eggs + safeNum(s.eggs);
   if (c.eggs > available) {
@@ -469,12 +528,18 @@ function saveEditPartySale() {
   }
 
   const bd = eggBD(c.eggs);
+  if (rawDate && isValidCalendarDate(rawDate) && rawDate !== s.isoDate) {
+    s.isoDate = rawDate;
+    s.ts = formatPartySaleTs(rawDate);
+  }
   s.partyName = partyName;
   s.phone = phone;
   s.vehicleNo = vehicleNo;
   s.type = c.type;
   s.qty = c.qty;
   s.ratePerEgg = c.rate;
+  s.rateUnit = c.rateUnit;
+  s.enteredRate = c.enteredRate;
   s.eggs = c.eggs;
   s.boxes = bd.boxes; s.trays = bd.trays; s.pieces = bd.pieces;
   s.totalAmt = c.total;
@@ -691,6 +756,7 @@ function showLessPartyEntries(name) {
 }
 
 function renderPartySales() {
+  ensurePartyDateDefault();
   const listEl = document.getElementById('ps-list');
   const emEl = document.getElementById('ps-empty');
   if (!listEl || !emEl) return;

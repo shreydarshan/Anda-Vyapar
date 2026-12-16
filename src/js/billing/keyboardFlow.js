@@ -73,8 +73,9 @@ const BillingKeyboardFlow = (function () {
     const active = document.querySelector('.ord-type-btn.active') || document.querySelector('.ord-type-btn');
     if (active) {
       if (!active.hasAttribute('tabindex')) active.setAttribute('tabindex', '0');
-      active.focus();
+      try { active.focus({ preventScroll: true }); } catch (_) { active.focus(); }
     }
+    try { window.scrollTo({ top: 0, behavior: 'auto' }); } catch (_) {}
   }
 
   function init() {
@@ -117,7 +118,7 @@ const BillingKeyboardFlow = (function () {
     });
 
     onEnter(payment, () => {
-      if (payment.value === 'split') {
+      if (payment.value === 'split' || payment.value === 'cash_udhar') {
         const pc = document.getElementById('pay-cash');
         if (pc) { pc.focus(); pc.select(); return; }
       }
@@ -129,7 +130,16 @@ const BillingKeyboardFlow = (function () {
 
     const payCash = document.getElementById('pay-cash');
     const payOnline = document.getElementById('pay-online');
-    onEnter(payCash, () => { if (payOnline) { payOnline.focus(); payOnline.select(); } });
+    onEnter(payCash, () => {
+      if (payment && payment.value === 'cash_udhar') {
+        if (di.length) {
+          const btn = document.getElementById('place-order-btn');
+          if (btn) btn.focus(); else placeOrder();
+        } else if (qty) { qty.focus(); }
+        return;
+      }
+      if (payOnline) { payOnline.focus(); payOnline.select(); }
+    });
     onEnter(payOnline, () => {
       if (di.length) {
         const btn = document.getElementById('place-order-btn');
@@ -171,16 +181,20 @@ const BillingKeyboardFlow = (function () {
   function initPartyFlow() {
     onEnter(document.getElementById('ps-name'), () => focusNext('ps-phone', true));
     onEnter(document.getElementById('ps-phone'), () => focusNext('ps-vehicle', true));
-    onEnter(document.getElementById('ps-vehicle'), () => focusNext('ps-pay-mode', false));
+    onEnter(document.getElementById('ps-vehicle'), () => focusNext('ps-date', false));
+    onEnter(document.getElementById('ps-date'), () => focusNext('ps-pay-mode', false));
     const payMode = document.getElementById('ps-pay-mode');
     onEnter(payMode, () => {
-      if (payMode && (payMode.value === 'split' || payMode.value === 'udhar_split')) {
+      if (payMode && (payMode.value === 'split' || payMode.value === 'udhar_split' || payMode.value === 'cash_udhar')) {
         focusNext('ps-pay-cash', true);
       } else {
         focusNext('ps-type', false);
       }
     });
-    onEnter(document.getElementById('ps-pay-cash'), () => focusNext('ps-pay-online', true));
+    onEnter(document.getElementById('ps-pay-cash'), () => {
+      if (payMode && payMode.value === 'cash_udhar') focusNext('ps-type', false);
+      else focusNext('ps-pay-online', true);
+    });
     onEnter(document.getElementById('ps-pay-online'), () => focusNext('ps-type', false));
     onEnter(document.getElementById('ps-type'), () => focusNext('ps-qty', true));
     onEnter(document.getElementById('ps-qty'), () => focusNext('ps-rate', true));
