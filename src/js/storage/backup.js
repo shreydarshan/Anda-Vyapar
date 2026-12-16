@@ -149,20 +149,25 @@ async function resetLocalWorkspace() {
   try { localStorage.setItem('av4_backup_pre_reset_' + Date.now(), JSON.stringify(buildPayload())); } catch (e) {}
 
   resetBusinessState();
-  sv();
+  if (typeof svQuiet === 'function') svQuiet(); else sv();
   // sv() marks the sync queue dirty (correct for a normal business
   // change), but a local-only reset must NEVER reach the cloud — the
   // confirmation dialog above explicitly promises "Cloud data is not
-  // affected." Without this, the existing automatic background sync
-  // (the 45s periodic timer, or the next online-reconnect) would see
-  // the dirty flag within under a minute and push this account's
-  // now-blank rates/shop/etc straight over its real cloud data. Local
-  // persistence still happens via sv() above — this only cancels the
-  // "please also sync this to the cloud" side effect of that save.
+  // affected." Without clearing SyncQueue and sync fingerprints, the
+  // next background sync would see the dirty flag and push blank state
+  // over cloud data or diff against stale fingerprints.
   if (typeof SyncQueue !== 'undefined') SyncQueue.clear();
-  applyLang(); restoreRates(); restoreShop(); refreshUdharDatalist(); refreshCpDatalist();
-  updUdharCount(); renderStock(); renderStockLog(); renderHist(); renderUdhar(); renderReport(); renderCustPage();
-  document.getElementById('order-count').textContent = orders.length;
+  try { localStorage.removeItem('av4_sync_fp_' + (typeof currentAccountKey !== 'undefined' ? currentAccountKey : 'guest')); } catch (e) {}
+  if (typeof refreshAllWorkspaceUI === 'function') {
+    refreshAllWorkspaceUI();
+  } else {
+    applyLang(); restoreRates(); restoreShop(); restoreSettings();
+    refreshUdharDatalist(); refreshCpDatalist();
+    if (typeof refreshPartyDatalist === 'function') refreshPartyDatalist();
+    updUdharCount(); renderStock(); renderStockLog(); renderHist(); renderUdhar(); renderReport(); renderCustPage();
+    if (typeof renderPartySales === 'function') renderPartySales();
+    document.getElementById('order-count').textContent = orders.length;
+  }
   toast(lang === 'hi' ? 'लोकल डेटा रीसेट हो गया' : 'Local workspace reset', 'ts');
 }
 
@@ -211,10 +216,19 @@ async function confirmDeleteCloudAccountData() {
               // better to have a stale local copy you can retry from than to lose it too.
     }
     resetBusinessState();
-    sv();
-    applyLang(); restoreRates(); restoreShop(); refreshUdharDatalist(); refreshCpDatalist();
-    updUdharCount(); renderStock(); renderStockLog(); renderHist(); renderUdhar(); renderReport(); renderCustPage();
-    document.getElementById('order-count').textContent = orders.length;
+    if (typeof svQuiet === 'function') svQuiet(); else sv();
+    if (typeof SyncQueue !== 'undefined') SyncQueue.clear();
+    try { localStorage.removeItem('av4_sync_fp_' + (typeof currentAccountKey !== 'undefined' ? currentAccountKey : 'guest')); } catch (e) {}
+    if (typeof refreshAllWorkspaceUI === 'function') {
+      refreshAllWorkspaceUI();
+    } else {
+      applyLang(); restoreRates(); restoreShop(); restoreSettings();
+      refreshUdharDatalist(); refreshCpDatalist();
+      if (typeof refreshPartyDatalist === 'function') refreshPartyDatalist();
+      updUdharCount(); renderStock(); renderStockLog(); renderHist(); renderUdhar(); renderReport(); renderCustPage();
+      if (typeof renderPartySales === 'function') renderPartySales();
+      document.getElementById('order-count').textContent = orders.length;
+    }
     toast(lang === 'hi' ? 'क्लाउड डेटा स्थायी रूप से हटाया गया' : 'Cloud data permanently deleted', 'ts');
   } catch (e) {
     closeDeleteCloudModal();
