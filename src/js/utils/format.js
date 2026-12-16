@@ -111,12 +111,18 @@ function sanitizeOrder(o) {
   const totalAmt = Number.isFinite(Number(o.totalAmt)) && o.totalAmt !== null ? safeNum(o.totalAmt) : itemsAmtSum;
   const bd = eggBD(totalEggs);
   const isUdhar = !!o.isUdhar;
-  const paymentMode = isUdhar
-    ? 'udhar'
-    : (o.paymentMode === 'online' || o.paymentMode === 'split') ? o.paymentMode : 'cash';
-  const cashAmt = paymentMode === 'cash' ? totalAmt : paymentMode === 'split' ? safeNum(o.cashAmt) : 0;
-  const onlineAmt = paymentMode === 'online' ? totalAmt : paymentMode === 'split' ? safeNum(o.onlineAmt) : 0;
-  return {
+  const isPartialUdhar = isUdhar && (o.paymentMode === 'udhar_split' || o.paymentMode === 'cash_udhar');
+  const paymentMode = isPartialUdhar
+    ? o.paymentMode
+    : isUdhar
+      ? 'udhar'
+      : (o.paymentMode === 'online' || o.paymentMode === 'split') ? o.paymentMode : 'cash';
+  const cashAmt = paymentMode === 'cash' ? totalAmt : (paymentMode === 'split' || isPartialUdhar) ? safeNum(o.cashAmt) : 0;
+  const onlineAmt = paymentMode === 'online' ? totalAmt : (paymentMode === 'split' || isPartialUdhar) ? safeNum(o.onlineAmt) : 0;
+  const udharAmt = isPartialUdhar
+    ? (Number.isFinite(Number(o.udharAmt)) ? safeNum(o.udharAmt) : Math.max(0, +(totalAmt - cashAmt - onlineAmt).toFixed(2)))
+    : (isUdhar ? totalAmt : 0);
+  const out = {
     id: safeNum(o.id),
     cname: (typeof o.cname === 'string' && o.cname.trim()) ? o.cname : 'Walk-in',
     cphone: typeof o.cphone === 'string' ? o.cphone : '',
@@ -130,9 +136,12 @@ function sanitizeOrder(o) {
     paymentMode,
     cashAmt,
     onlineAmt,
+    udharAmt,
     ts: (typeof o.ts === 'string' && o.ts) ? o.ts : nowStr(),
     isoDate: (typeof o.isoDate === 'string' && o.isoDate) ? o.isoDate : isoToday()
   };
+  if (Array.isArray(o.editHistory)) out.editHistory = o.editHistory;
+  return out;
 }
 
 function getOrderPayMode(o) {
@@ -475,12 +484,15 @@ function sanitizePartySales(arr) {
     const eggs = Number.isFinite(Number(s.eggs)) ? safeNum(s.eggs) : eFor(type, qty);
     const bd = eggBD(eggs);
     const totalAmt = Number.isFinite(Number(s.totalAmt)) ? safeNum(s.totalAmt) : +(eggs * ratePerEgg).toFixed(2);
-    const validModes = ['cash', 'online', 'split', 'udhar', 'udhar_split'];
+    const validModes = ['cash', 'online', 'split', 'udhar', 'udhar_split', 'cash_udhar'];
     const mode = validModes.includes(s.paymentMode) ? s.paymentMode : 'cash';
-    const cashAmt = mode === 'cash' ? totalAmt : (mode === 'split' || mode === 'udhar_split') ? safeNum(s.cashAmt) : 0;
+    const isPartial = mode === 'split' || mode === 'udhar_split' || mode === 'cash_udhar';
+    const cashAmt = mode === 'cash' ? totalAmt : isPartial ? safeNum(s.cashAmt) : 0;
     const onlineAmt = mode === 'online' ? totalAmt : (mode === 'split' || mode === 'udhar_split') ? safeNum(s.onlineAmt) : 0;
-    const udharAmt = mode === 'udhar' ? totalAmt : mode === 'udhar_split' ? (Number.isFinite(Number(s.udharAmt)) ? safeNum(s.udharAmt) : Math.max(0, +(totalAmt - cashAmt - onlineAmt).toFixed(2))) : 0;
-    return {
+    const udharAmt = mode === 'udhar' ? totalAmt : (mode === 'udhar_split' || mode === 'cash_udhar') ? (Number.isFinite(Number(s.udharAmt)) ? safeNum(s.udharAmt) : Math.max(0, +(totalAmt - cashAmt - onlineAmt).toFixed(2))) : 0;
+    const rateUnit = (s.rateUnit === 'box' || s.rateUnit === 'egg') ? s.rateUnit : undefined;
+    const enteredRate = (s.enteredRate != null && Number.isFinite(Number(s.enteredRate))) ? safeNum(s.enteredRate) : undefined;
+    const out = {
       id: safeNum(s.id) || (Date.now() + idx),
       partyName: (typeof s.partyName === 'string' && s.partyName.trim()) ? s.partyName.trim() : 'Party',
       phone: typeof s.phone === 'string' ? s.phone : '',
@@ -497,6 +509,9 @@ function sanitizePartySales(arr) {
       ts: (typeof s.ts === 'string' && s.ts) ? s.ts : nowStr(),
       isoDate: (typeof s.isoDate === 'string' && s.isoDate) ? s.isoDate : isoToday()
     };
+    if (rateUnit) out.rateUnit = rateUnit;
+    if (enteredRate != null) out.enteredRate = enteredRate;
+    return out;
   });
 }
 

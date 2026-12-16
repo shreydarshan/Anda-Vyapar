@@ -62,7 +62,7 @@ function openDataFolder() {
 // of a stack trace or silent corruption.
 function validateBackupPayload(data) {
   if (!data || typeof data !== 'object') return { valid: false, error: 'Invalid backup file — not a recognizable JSON object.' };
-  const hasAny = ['orders', 'rates', 'udhar', 'shop', 'stock', 'stockLog', 'custLedger'].some(k => k in data);
+  const hasAny = ['orders', 'partySales', 'rates', 'udhar', 'shop', 'stock', 'stockLog', 'custLedger'].some(k => k in data);
   if (!hasAny) return { valid: false, error: 'Invalid backup file — missing required Anda Vyapar data fields.' };
   // Backups made before this field existed have no `formatVersion` at
   // all — that's a known, valid legacy shape, not an error. Only a
@@ -73,34 +73,26 @@ function validateBackupPayload(data) {
     return { valid: false, error: `This backup was made with a newer version of Anda Vyapar (format v${data.formatVersion}) than this app supports (v${AV_BACKUP_FORMAT_VERSION}). Update the app before importing it.` };
   }
   if (data.orders !== undefined && !Array.isArray(data.orders)) return { valid: false, error: 'Invalid backup file — "orders" is not a list.' };
+  if (data.partySales !== undefined && !Array.isArray(data.partySales)) return { valid: false, error: 'Invalid backup file — "partySales" is not a list.' };
   if (data.udhar !== undefined && typeof data.udhar !== 'object') return { valid: false, error: 'Invalid backup file — "udhar" is not a valid record.' };
   if (data.custLedger !== undefined && typeof data.custLedger !== 'object') return { valid: false, error: 'Invalid backup file — "custLedger" is not a valid record.' };
   const orderCount = Array.isArray(data.orders) ? data.orders.length : 0;
+  const partyCount = Array.isArray(data.partySales) ? data.partySales.length : 0;
   const supplierCount = data.custLedger ? Object.keys(data.custLedger).length : 0;
   const udharCount = data.udhar ? Object.keys(data.udhar).length : 0;
   return {
     valid: true,
-    preview: `${orderCount} order${orderCount === 1 ? '' : 's'}, ${supplierCount} supplier${supplierCount === 1 ? '' : 's'}, ${udharCount} udhar customer${udharCount === 1 ? '' : 's'}` + (data.shop && data.shop.name ? `, shop "${data.shop.name}"` : '')
+    preview: `${orderCount} order${orderCount === 1 ? '' : 's'}, ${partyCount} party sale${partyCount === 1 ? '' : 's'}, ${supplierCount} supplier${supplierCount === 1 ? '' : 's'}, ${udharCount} udhar customer${udharCount === 1 ? '' : 's'}` + (data.shop && data.shop.name ? `, shop "${data.shop.name}"` : '')
   };
 }
 
-async function doElectronImport() {
-  const res = await window.electronAPI.importJSON();
-  if (res.cancelled) return;
-  if (!res.ok) { toast(lang === 'hi' ? 'फ़ाइल पढ़ने में विफल' : 'Could not read that file', 'te'); return; }
+async function _applyImportedBackupData(data) {
+  const check = validateBackupPayload(data);
+  if (!check.valid) { toast(check.error, 'te'); return false; }
 
-  const check = validateBackupPayload(res.data);
-  if (!check.valid) { toast(check.error, 'te'); return; }
-
-  // Non-blocking cross-account warning (spec: "optional if safe and
-  // appropriate"). Old backups made before accountKey existed simply
-  // have nothing to compare — no warning, not treated as a mismatch.
-  // This never blocks the import; it only adds a line to the same
-  // confirmation the user already has to click through, so they can
-  // back out if this genuinely isn't the file they meant to use.
   let crossAccountNote = '';
-  if (res.data.accountKey && res.data.accountKey !== currentAccountKey) {
-    const fromLabel = res.data.accountLabel || res.data.accountKey;
+  if (data.accountKey && data.accountKey !== currentAccountKey) {
+    const fromLabel = data.accountLabel || data.accountKey;
     const toLabel = AccountStore.currentLabel();
     crossAccountNote = lang === 'hi'
       ? `\n\n⚠️ यह बैकअप "${fromLabel}" खाते का लगता है, लेकिन आप अभी "${toLabel}" में हैं। यह फिर भी आपके वर्तमान खाते में आयात होगा।`
@@ -110,18 +102,51 @@ async function doElectronImport() {
   const msg = (lang === 'hi'
     ? `यह बैकअप आयात करें? इसमें है: ${check.preview}\n\nयह आपके वर्तमान लोकल डेटा को बदल देगा। यह पूर्ववत नहीं किया जा सकता।${crossAccountNote}`
     : `Import this backup? It contains: ${check.preview}\n\nThis will replace your current local data. This cannot be undone.${crossAccountNote}`);
-  if (!(await showConfirm(msg))) return;
+  if (!(await showConfirm(msg))) return false;
 
   // Safety snapshot before any destructive replacement — never skip this.
   try { localStorage.setItem('av4_backup_pre_jsonimport_' + Date.now(), JSON.stringify(buildPayload())); } catch (e) {}
 
-  applyPayload(res.data); // already runs orders/udhar/custLedger through the sanitizers via applyPayload
-  sv();
-  applyLang(); restoreRates(); restoreShop(); refreshUdharDatalist(); refreshCpDatalist();
-  updUdharCount(); renderStock(); renderStockLog(); renderHist(); renderUdhar(); renderReport(); renderCustPage();
-  document.getElementById('order-count').textContent = orders.length;
+  applyPayload(data); // runs orders/partySales/udhar/custLedger/stock through sanitizers
+  if (typeof svQuiet === 'function') svQuiet(); else sv();
+  if (typeof SyncQueue !== 'undefined') SyncQueue.markDirty('import');
+  if (typeof refreshAllWorkspaceUI === 'function') {
+    refreshAllWorkspaceUI();
+  } else {
+    applyLang(); restoreRates(); restoreShop(); restoreSettings();
+    refreshUdharDatalist(); refreshCpDatalist();
+    if (typeof refreshPartyDatalist === 'function') refreshPartyDatalist();
+    updUdharCount(); renderStock(); renderStockLog(); renderHist(); renderUdhar(); renderReport(); renderCustPage();
+    if (typeof renderPartySales === 'function') renderPartySales();
+    document.getElementById('order-count').textContent = orders.length;
+  }
   toast(lang === 'hi' ? 'डेटा सफलतापूर्वक आयात हुआ!' : 'Backup imported successfully!', 'ts');
   if (typeof SyncService !== 'undefined') SyncService.manualSync();
+  return true;
+}
+
+async function doElectronImport() {
+  if (!IS_ELECTRON || !window.electronAPI || typeof window.electronAPI.importJSON !== 'function') {
+    const inp = document.createElement('input');
+    inp.type = 'file';
+    inp.accept = '.json,application/json';
+    inp.onchange = async () => {
+      const file = inp.files && inp.files[0];
+      if (!file) return;
+      try {
+        const parsed = JSON.parse(await file.text());
+        await _applyImportedBackupData(parsed);
+      } catch (e) {
+        toast(lang === 'hi' ? 'फ़ाइल पढ़ने में विफल' : 'Could not read that JSON file', 'te');
+      }
+    };
+    inp.click();
+    return;
+  }
+  const res = await window.electronAPI.importJSON();
+  if (res.cancelled) return;
+  if (!res.ok) { toast(lang === 'hi' ? 'फ़ाइल पढ़ने में विफल' : 'Could not read that file', 'te'); return; }
+  await _applyImportedBackupData(res.data);
 }
 
 // Called after every local save; syncs in the background if a
