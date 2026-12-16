@@ -118,7 +118,7 @@ const BillingKeyboardFlow = (function () {
     });
 
     onEnter(payment, () => {
-      if (payment.value === 'split' || payment.value === 'cash_udhar') {
+      if (payment.value === 'split' || payment.value === 'udhar_split' || payment.value === 'cash_udhar') {
         const pc = document.getElementById('pay-cash');
         if (pc) { pc.focus(); pc.select(); return; }
       }

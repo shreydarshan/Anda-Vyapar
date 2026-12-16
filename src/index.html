@@ -216,8 +216,8 @@
           <option value="no">Cash</option>
           <option value="online">Online</option>
           <option value="split">Cash + Online</option>
-          <option value="cash_udhar">Cash + Udhar</option>
           <option value="yes">Udhar</option>
+          <option value="udhar_split">Cash / Online + Udhar</option>
         </select>
       </div>
     </div>
@@ -863,7 +863,6 @@
           <option value="no">Cash</option>
           <option value="online">Online</option>
           <option value="split">Cash + Online</option>
-          <option value="cash_udhar">Cash + Udhar</option>
           <option value="yes">Udhar</option>
           <option value="udhar_split">Cash / Online + Udhar</option>
         </select>
@@ -902,8 +901,8 @@
         <div style="display:flex;gap:5px">
           <input type="text" inputmode="decimal" data-comma="dec" id="ps-rate" oninput="calcPartySaleAmt()" style="flex:1;min-width:0"/>
           <select id="ps-rate-unit" onchange="calcPartySaleAmt()" style="width:92px;flex:0 0 auto;padding:0 6px">
-            <option value="egg">Per Egg</option>
             <option value="box">Per Box</option>
+            <option value="egg">Per Egg</option>
           </select>
         </div>
       </div>
@@ -1024,8 +1023,8 @@
           <option value="no">Cash</option>
           <option value="online">Online</option>
           <option value="split">Cash + Online</option>
-          <option value="cash_udhar">Cash + Udhar</option>
           <option value="yes">Udhar</option>
+          <option value="udhar_split">Cash / Online + Udhar</option>
         </select>
       </div>
     </div>
@@ -1232,8 +1231,8 @@
         <div style="display:flex;gap:4px;margin-top:4px">
           <input type="text" inputmode="decimal" data-comma="dec" id="edps-rate" style="flex:1;min-width:0" oninput="calcEditPartySaleAmt()"/>
           <select id="edps-rate-unit" onchange="calcEditPartySaleAmt()" style="width:86px;flex:0 0 auto;padding:0 5px">
-            <option value="egg">Per Egg</option>
             <option value="box">Per Box</option>
+            <option value="egg">Per Egg</option>
           </select>
         </div>
       </div>
@@ -1248,7 +1247,6 @@
         <option value="no">Cash</option>
         <option value="online">Online</option>
         <option value="split">Cash + Online</option>
-        <option value="cash_udhar">Cash + Udhar</option>
         <option value="yes">Udhar</option>
         <option value="udhar_split">Cash / Online + Udhar</option>
       </select>

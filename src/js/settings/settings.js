@@ -48,12 +48,12 @@ function restoreSettings() {
 // ── UDHAR / PAYMENT MODE TOGGLE (billing form) ──────────
 function onUdharChg() {
   const mode = document.getElementById('order-udhar').value;
-  const isU = mode === 'yes' || mode === 'cash_udhar';
+  const isU = mode === 'yes' || mode === 'udhar_split' || mode === 'cash_udhar';
   document.getElementById('cname-hint').textContent = isU ? (lang === 'hi' ? ' *अनिवार्य' : ' *required') : (lang === 'hi' ? ' (वैकल्पिक)' : ' (optional)');
   const splitRow = document.getElementById('split-pay-row');
   const onlineWrap = document.getElementById('pay-online-wrap');
-  const showRow = mode === 'split' || mode === 'cash_udhar';
+  const showRow = mode === 'split' || mode === 'udhar_split' || mode === 'cash_udhar';
   if (splitRow) splitRow.style.display = showRow ? 'block' : 'none';
-  if (onlineWrap) onlineWrap.style.display = mode === 'split' ? '' : 'none';
+  if (onlineWrap) onlineWrap.style.display = (mode === 'split' || mode === 'udhar_split') ? '' : 'none';
   if (showRow && typeof updateSplitPayStatus === 'function') updateSplitPayStatus();
 }

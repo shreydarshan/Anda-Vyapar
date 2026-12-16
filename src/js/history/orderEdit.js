@@ -66,14 +66,14 @@ function openEditOrder(id) {
   const pa = getOrderPayAmounts(o);
   document.getElementById('edord-cname').value = o.cname === 'Walk-in' || o.cname === 'सामान्य ग्राहक' ? '' : o.cname;
   document.getElementById('edord-cphone').value = o.cphone || '';
-  document.getElementById('edord-udhar').value = payMode === 'cash_udhar' ? 'cash_udhar' : payMode === 'udhar' ? 'yes' : payMode === 'online' ? 'online' : payMode === 'split' ? 'split' : 'no';
+  document.getElementById('edord-udhar').value = (payMode === 'udhar_split' || payMode === 'cash_udhar') ? 'udhar_split' : payMode === 'udhar' ? 'yes' : payMode === 'online' ? 'online' : payMode === 'split' ? 'split' : 'no';
   document.getElementById('edord-udhar').disabled = edCtx.blocked;
   document.getElementById('edord-cname').disabled = edCtx.blocked;
   document.getElementById('edord-cphone').disabled = edCtx.blocked;
   const edCash = document.getElementById('edord-pay-cash');
   const edOnline = document.getElementById('edord-pay-online');
-  if (edCash) { setCommaInputVal(edCash, (payMode === 'split' || payMode === 'cash_udhar') ? pa.cash : ''); edCash.disabled = edCtx.blocked; }
-  if (edOnline) { setCommaInputVal(edOnline, payMode === 'split' ? pa.online : ''); edOnline.disabled = edCtx.blocked; }
+  if (edCash) { setCommaInputVal(edCash, (payMode === 'split' || payMode === 'udhar_split' || payMode === 'cash_udhar') ? pa.cash : ''); edCash.disabled = edCtx.blocked; }
+  if (edOnline) { setCommaInputVal(edOnline, (payMode === 'split' || payMode === 'udhar_split') ? pa.online : ''); edOnline.disabled = edCtx.blocked; }
   const warn = document.getElementById('edord-blocked-warn');
   if (warn) warn.style.display = edCtx.blocked ? 'block' : 'none';
   if (warn) warn.textContent = edCtx.blockedReason;
@@ -89,11 +89,12 @@ function onEdUdharChg() {
   const mode = document.getElementById('edord-udhar').value;
   const row = document.getElementById('edord-split-row');
   const onlineWrap = document.getElementById('edord-pay-online-wrap');
-  const showRow = mode === 'split' || mode === 'cash_udhar';
+  const showRow = mode === 'split' || mode === 'udhar_split' || mode === 'cash_udhar';
   if (row) row.style.display = showRow ? 'block' : 'none';
-  if (onlineWrap) onlineWrap.style.display = mode === 'split' ? '' : 'none';
+  if (onlineWrap) onlineWrap.style.display = (mode === 'split' || mode === 'udhar_split') ? '' : 'none';
   if (showRow && edCtx && edCtx.pricing) {
-    if (mode === 'cash_udhar') syncCashUdharInput(edCtx.pricing.total, 'edord-pay-cash', 'edord-split-status');
+    if (mode === 'udhar_split') syncUdharSplitInputs(edCtx.pricing.total, 'edord-pay-cash', 'edord-pay-online', 'edord-split-status');
+    else if (mode === 'cash_udhar') syncCashUdharInput(edCtx.pricing.total, 'edord-pay-cash', 'edord-split-status');
     else syncSplitPayInputs(null, edCtx.pricing.total, 'edord-pay-cash', 'edord-pay-online', 'edord-split-status');
   }
 }
@@ -101,7 +102,8 @@ function onEdUdharChg() {
 function onEdSplitPayInput(source) {
   const mode = (document.getElementById('edord-udhar') || {}).value || 'no';
   const tot = edCtx && edCtx.pricing ? edCtx.pricing.total : 0;
-  if (mode === 'cash_udhar') syncCashUdharInput(tot, 'edord-pay-cash', 'edord-split-status');
+  if (mode === 'udhar_split') syncUdharSplitInputs(tot, 'edord-pay-cash', 'edord-pay-online', 'edord-split-status');
+  else if (mode === 'cash_udhar') syncCashUdharInput(tot, 'edord-pay-cash', 'edord-split-status');
   else syncSplitPayInputs(source, tot, 'edord-pay-cash', 'edord-pay-online', 'edord-split-status');
 }
 

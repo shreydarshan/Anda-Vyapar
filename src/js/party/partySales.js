@@ -33,7 +33,7 @@ function getPartySaleCalcFrom(prefix) {
   const rateEl = document.getElementById(prefix + '-rate');
   const unitEl = document.getElementById(prefix + '-rate-unit');
   const type = typeEl ? typeEl.value : 'box';
-  const rateUnit = unitEl ? unitEl.value : 'egg';
+  const rateUnit = unitEl ? unitEl.value : 'box';
   const qtyRaw = qtyEl ? qtyEl.value : '';
   const rateRaw = rateEl ? rateEl.value : '';
   const qty = validQtyField(qtyRaw);
@@ -384,7 +384,7 @@ async function addPartySale() {
     });
     if (dateEl) dateEl.value = isoToday();
     const unitEl = document.getElementById('ps-rate-unit');
-    if (unitEl) unitEl.value = 'egg';
+    if (unitEl) unitEl.value = 'box';
     const modeEl = document.getElementById('ps-pay-mode');
     if (modeEl) modeEl.value = 'no';
     onPartyPayModeChange();

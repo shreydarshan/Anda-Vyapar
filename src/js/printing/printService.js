@@ -198,11 +198,16 @@ function buildReceiptBody(o, layout) {
 
   const payMode = getOrderPayMode(o);
   const pa = getOrderPayAmounts(o);
-  const paymentLabel = payMode === 'cash_udhar'
-    ? (o.paid
-        ? `PAYMENT: CASH ${formatIndianCurrency(pa.cash)} + UDHAR (SETTLED)`
-        : `PAYMENT: CASH ${formatIndianCurrency(pa.cash)} + UDHAR ${formatIndianCurrency(pa.udhar)} (PENDING)`)
-    : (o.isUdhar && !o.paid)
+  let paymentLabel;
+  if (payMode === 'udhar_split' || payMode === 'cash_udhar') {
+    const parts = [];
+    if (pa.cash > 0) parts.push(`CASH ${formatIndianCurrency(pa.cash)}`);
+    if (pa.online > 0) parts.push(`ONLINE ${formatIndianCurrency(pa.online)}`);
+    if (!o.paid && pa.udhar > 0) parts.push(`UDHAR ${formatIndianCurrency(pa.udhar)} (PENDING)`);
+    else if (o.paid) parts.push('UDHAR (SETTLED)');
+    paymentLabel = 'PAYMENT: ' + parts.join(' + ');
+  } else {
+    paymentLabel = (o.isUdhar && !o.paid)
       ? 'PAYMENT: UDHAR (PENDING)'
       : o.isUdhar
         ? 'PAYMENT: UDHAR (SETTLED)'
@@ -211,6 +216,7 @@ function buildReceiptBody(o, layout) {
           : payMode === 'split'
             ? `PAYMENT: CASH ${formatIndianCurrency(pa.cash)} + ONLINE ${formatIndianCurrency(pa.online)} (PAID)`
             : 'PAYMENT: CASH (PAID)';
+  }
 
   return header
     + `<div class="hr"></div>`
@@ -236,7 +242,8 @@ function buildPartyReceiptBody(s, layout) {
     + (s.vehicleNo ? `<div class="kv"><span>Vehicle No.</span><span class="bold">${s.vehicleNo}</span></div>` : '');
 
   const unitLabel = s.type === 'box' ? 'Box' : s.type === 'tray' ? 'Tray' : 'Egg';
-  const rateFormatted = trimTrailingZeros(formatIndianNumber(s.ratePerEgg, 2));
+  const displayRate = (s.rateUnit === 'box' && s.enteredRate != null) ? s.enteredRate : s.ratePerEgg;
+  const rateFormatted = trimTrailingZeros(formatIndianNumber(displayRate, 2));
   const table = `<table>
     <thead><tr>
       <th class="c-item">ITEM</th>

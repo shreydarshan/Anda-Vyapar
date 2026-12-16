@@ -137,7 +137,7 @@ function sanitizeOrder(o) {
 
 function getOrderPayMode(o) {
   if (!o) return 'cash';
-  if (o.paymentMode === 'cash_udhar' && o.isUdhar) return 'cash_udhar';
+  if ((o.paymentMode === 'udhar_split' || o.paymentMode === 'cash_udhar') && o.isUdhar) return o.paymentMode;
   if (o.isUdhar) return 'udhar';
   if (o.paymentMode === 'online' || o.paymentMode === 'split') return o.paymentMode;
   return 'cash';
@@ -147,10 +147,11 @@ function getOrderPayAmounts(o) {
   if (!o) return { cash: 0, online: 0, udhar: 0 };
   const total = safeNum(o.totalAmt);
   const mode = getOrderPayMode(o);
-  if (mode === 'cash_udhar') {
+  if (mode === 'udhar_split' || mode === 'cash_udhar') {
     const cash = safeNum(o.cashAmt);
-    const udhar = o.paid ? 0 : (o.udharAmt != null ? safeNum(o.udharAmt) : Math.max(0, +(total - cash).toFixed(2)));
-    return { cash, online: 0, udhar };
+    const online = safeNum(o.onlineAmt);
+    const udhar = o.paid ? 0 : (o.udharAmt != null ? safeNum(o.udharAmt) : Math.max(0, +(total - cash - online).toFixed(2)));
+    return { cash, online, udhar };
   }
   if (o.isUdhar) return { cash: 0, online: 0, udhar: o.paid ? 0 : total };
   if (mode === 'online') return { cash: 0, online: total, udhar: 0 };
@@ -160,14 +161,14 @@ function getOrderPayAmounts(o) {
 
 function formatOrderPayLabel(o) {
   const mode = getOrderPayMode(o);
-  if (mode === 'cash_udhar') {
+  if (mode === 'udhar_split' || mode === 'cash_udhar') {
     const pa = getOrderPayAmounts(o);
-    if (!o.paid) {
-      return (lang === 'hi' ? 'नकद ' : 'Cash ') + formatIndianCurrency(pa.cash)
-        + ' + ' + (lang === 'hi' ? 'उधार ' : 'Udhar ') + formatIndianCurrency(pa.udhar);
-    }
-    return (lang === 'hi' ? 'नकद ' : 'Cash ') + formatIndianCurrency(pa.cash)
-      + ' + ' + (lang === 'hi' ? 'भुगतान' : 'Paid');
+    const parts = [];
+    if (pa.cash > 0) parts.push((lang === 'hi' ? 'नकद ' : 'Cash ') + formatIndianCurrency(pa.cash));
+    if (pa.online > 0) parts.push((lang === 'hi' ? 'ऑनलाइन ' : 'Online ') + formatIndianCurrency(pa.online));
+    if (!o.paid && pa.udhar > 0) parts.push((lang === 'hi' ? 'उधार ' : 'Udhar ') + formatIndianCurrency(pa.udhar));
+    else if (o.paid) parts.push(lang === 'hi' ? 'भुगतान' : 'Paid');
+    return parts.join(' + ') || (lang === 'hi' ? 'उधार' : 'Udhar');
   }
   if (o.isUdhar && !o.paid) return lang === 'hi' ? 'उधार' : 'Udhar';
   if (o.isUdhar) return lang === 'hi' ? 'भुगतान' : 'Paid';
@@ -349,9 +350,72 @@ function syncCashUdharInput(total, cashId, statusId) {
   }
 }
 
+function syncUdharSplitInputs(total, cashId, onlineId, statusId) {
+  const cashEl = document.getElementById(cashId);
+  const onlineEl = document.getElementById(onlineId);
+  const statusEl = document.getElementById(statusId);
+  if (!cashEl || !onlineEl || !statusEl) return;
+  const tot = +(Number(total) || 0).toFixed(2);
+  if (!(tot > 0)) {
+    statusEl.style.color = 'var(--t2)';
+    statusEl.textContent = lang === 'hi' ? 'आइटम जोड़ें' : 'Add items to see total';
+    return;
+  }
+  const c = cashEl.value === '' ? 0 : parseNumField(cashEl.value);
+  const o = onlineEl.value === '' ? 0 : parseNumField(onlineEl.value);
+  if (!Number.isFinite(c) || !Number.isFinite(o) || c < 0 || o < 0) {
+    statusEl.style.color = 'var(--red)';
+    statusEl.textContent = lang === 'hi' ? 'सही राशि डालें' : 'Enter valid amounts';
+    return;
+  }
+  const paid = +(c + o).toFixed(2);
+  const udharRem = +(tot - paid).toFixed(2);
+  if (udharRem < -0.01) {
+    statusEl.style.color = 'var(--red)';
+    statusEl.textContent = lang === 'hi'
+      ? `नकद + ऑनलाइन (${formatIndianCurrency(paid)}) कुल (${formatIndianCurrency(tot)}) से ज्यादा है`
+      : `Cash + Online (${formatIndianCurrency(paid)}) exceeds total (${formatIndianCurrency(tot)})`;
+  } else if (Math.abs(udharRem) <= 0.01) {
+    statusEl.style.color = 'var(--grn)';
+    statusEl.textContent = lang === 'hi' ? '✓ पूरा भुगतान (उधार: ₹0)' : '✓ Full paid (Udhar: ₹0)';
+  } else {
+    statusEl.style.color = 'var(--pur)';
+    statusEl.textContent = (lang === 'hi' ? 'बाकी उधार: ' : 'Udhar (Pending): ') + formatIndianCurrency(udharRem);
+  }
+}
+
 function resolveOrderPayment(modeVal, totalAmt, cashId, onlineId) {
   if (modeVal === 'yes') return { ok: true, isUdhar: true, paid: false, paymentMode: 'udhar', cashAmt: 0, onlineAmt: 0, udharAmt: totalAmt };
   if (modeVal === 'online') return { ok: true, isUdhar: false, paid: true, paymentMode: 'online', cashAmt: 0, onlineAmt: totalAmt, udharAmt: 0 };
+  if (modeVal === 'udhar_split') {
+    const cashEl = document.getElementById(cashId);
+    const onlineEl = document.getElementById(onlineId);
+    const c = (cashEl && cashEl.value !== '') ? parseNumField(cashEl.value) : 0;
+    const o = (onlineEl && onlineEl.value !== '') ? parseNumField(onlineEl.value) : 0;
+    if (!Number.isFinite(c) || !Number.isFinite(o) || c < 0 || o < 0) {
+      return { ok: false, error: lang === 'hi' ? 'सही नकद / ऑनलाइन राशि डालें' : 'Enter valid Cash / Online amounts' };
+    }
+    const cashAmt = +c.toFixed(2);
+    const onlineAmt = +o.toFixed(2);
+    const paid = +(cashAmt + onlineAmt).toFixed(2);
+    if (paid > totalAmt + 0.01) {
+      return {
+        ok: false,
+        error: lang === 'hi'
+          ? `नकद + ऑनलाइन (${formatIndianCurrency(paid)}) कुल (${formatIndianCurrency(totalAmt)}) से ज्यादा नहीं हो सकता`
+          : `Cash + Online (${formatIndianCurrency(paid)}) cannot exceed total (${formatIndianCurrency(totalAmt)})`
+      };
+    }
+    const udharAmt = Math.max(0, +(totalAmt - paid).toFixed(2));
+    if (udharAmt <= 0.01) {
+      const m = cashAmt > 0 && onlineAmt > 0 ? 'split' : onlineAmt > 0 ? 'online' : 'cash';
+      return { ok: true, isUdhar: false, paid: true, paymentMode: m, cashAmt, onlineAmt, udharAmt: 0 };
+    }
+    if (paid <= 0) {
+      return { ok: true, isUdhar: true, paid: false, paymentMode: 'udhar', cashAmt: 0, onlineAmt: 0, udharAmt: totalAmt };
+    }
+    return { ok: true, isUdhar: true, paid: false, paymentMode: 'udhar_split', cashAmt, onlineAmt, udharAmt };
+  }
   if (modeVal === 'cash_udhar') {
     const cashEl = document.getElementById(cashId);
     const c = (cashEl && cashEl.value !== '') ? parseNumField(cashEl.value) : 0;

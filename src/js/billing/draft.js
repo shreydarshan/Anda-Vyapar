@@ -240,7 +240,9 @@ function getDraftPayTotal() {
 
 function onSplitPayInput(source) {
   const mode = (document.getElementById('order-udhar') || {}).value || 'no';
-  if (mode === 'cash_udhar') {
+  if (mode === 'udhar_split') {
+    syncUdharSplitInputs(getDraftPayTotal(), 'pay-cash', 'pay-online', 'split-pay-status');
+  } else if (mode === 'cash_udhar') {
     syncCashUdharInput(getDraftPayTotal(), 'pay-cash', 'split-pay-status');
   } else {
     syncSplitPayInputs(source, getDraftPayTotal(), 'pay-cash', 'pay-online', 'split-pay-status');
@@ -249,7 +251,9 @@ function onSplitPayInput(source) {
 
 function updateSplitPayStatus() {
   const mode = (document.getElementById('order-udhar') || {}).value || 'no';
-  if (mode === 'cash_udhar') {
+  if (mode === 'udhar_split') {
+    syncUdharSplitInputs(getDraftPayTotal(), 'pay-cash', 'pay-online', 'split-pay-status');
+  } else if (mode === 'cash_udhar') {
     syncCashUdharInput(getDraftPayTotal(), 'pay-cash', 'split-pay-status');
   } else {
     syncSplitPayInputs(null, getDraftPayTotal(), 'pay-cash', 'pay-online', 'split-pay-status');
@@ -286,7 +290,7 @@ let _placingOrder = false;
 function placeOrder() {
   if (_placingOrder) return; // Enter, Enter -> second press is ignored
   const paySelect = document.getElementById('order-udhar').value;
-  const isU = paySelect === 'yes' || paySelect === 'cash_udhar';
+  const isU = paySelect === 'yes' || paySelect === 'udhar_split' || paySelect === 'cash_udhar';
   const cn = document.getElementById('cname').value.trim();
   if (isU && !cn) { toast(lang === 'hi' ? 'उधार के लिए नाम अनिवार्य है' : 'Customer name required for Udhar', 'te'); return; }
   if (!di.length) { toast(lang === 'hi' ? 'कम से कम एक आइटम जोड़ें' : 'Add at least one item', 'te'); return; }
