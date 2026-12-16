@@ -37,6 +37,7 @@ const AccountStore = (function () {
     currentAccountKey = key;
     const found = await ld();
     if (key !== 'guest' && typeof SyncService !== 'undefined' && SyncService.isReachable()) {
+      const isDirty = (typeof SyncQueue !== 'undefined') && SyncQueue.isDirty();
       try {
         if (!found) {
           const restored = await SyncService.pullAll();
@@ -44,9 +45,11 @@ const AccountStore = (function () {
             if (typeof svQuiet === 'function') svQuiet(); else sv();
             toast(lang === 'hi' ? 'क्लाउड से डेटा वापस मिला' : 'Restored your data from the cloud', 'ts');
           }
-        } else if (typeof SyncService.pullAndMerge === 'function') {
+        } else if (!isDirty && typeof SyncService.pullAndMerge === 'function') {
           await SyncService.pullAndMerge();
         }
+        // If isDirty is true (device has unsynced offline edits), do NOT pull
+        // over them — startBackgroundSync() will immediately push them first.
       } catch (e) {
         // Cloud unreachable or empty — keep local data untouched.
       }

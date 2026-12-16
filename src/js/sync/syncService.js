@@ -583,10 +583,17 @@ const SyncService = (function () {
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       if (!navigator.onLine) { _lastSyncErr = 'offline'; return false; }
       try {
-        if (pullFirst && (Date.now() - _lastPullAt > 5000)) {
+        const isDirty = (typeof SyncQueue !== 'undefined') && SyncQueue.isDirty();
+        if (isDirty) {
+          // Sacred local-first rule: unsynced offline changes MUST ALWAYS
+          // be pushed UP to cloud first, never overwritten by a pull.
+          await pushAll();
+        } else if (pullFirst && (Date.now() - _lastPullAt > 5000)) {
           await pullAndMerge();
+          await pushAll();
+        } else {
+          await pushAll();
         }
-        await pushAll();
         return true;
       }
       catch (e) {
@@ -600,10 +607,14 @@ const SyncService = (function () {
     return false; // local data is untouched either way — nothing lost
   }
 
-  // ── PULL (cloud restore — new device / empty local account) ─────────
-  async function pullAll() {
+  // Pure cloud reader: fetches all tables into a fresh local snapshot object
+  // WITHOUT touching any live global state or calling resetBusinessState().
+  // Because globals are never mutated mid-fetch, a network error or workspace
+  // switch partway through can NEVER wipe local data or settings.
+  async function fetchCloudSnapshot() {
     const c = client(); const userId = uid();
-    if (!c || !userId) return false;
+    if (!c || !userId) return null;
+    const myGen = workspaceGeneration;
 
     const [bs, rt, ords, udh, stx, sup, se] = await Promise.all([
       run(c.from('business_settings').select('*').eq('user_id', userId).maybeSingle(), 'pull business_settings'),
@@ -614,16 +625,19 @@ const SyncService = (function () {
       run(c.from('suppliers').select('*').eq('user_id', userId), 'pull suppliers'),
       run(c.from('supplier_entries').select('*').eq('user_id', userId), 'pull supplier_entries')
     ]);
+    if (workspaceGeneration !== myGen) throw new Error('workspace changed mid-sync — aborted');
 
     const hasAnything = (ords.data && ords.data.length) || (udh.data && udh.data.length) || (stx.data && stx.data.length) || (sup.data && sup.data.length) || (se.data && se.data.length) || bs.data || rt.data;
-    if (!hasAnything) return false; // genuinely a brand-new account, nothing to restore
+    if (!hasAnything) return null;
 
-    resetBusinessState();
+    const cloudOrders = ords.data || [];
+    const orderItemsByOrderId = {};
+    if (cloudOrders.length) {
+      const itemsRes = await run(c.from('order_items').select('*').eq('user_id', userId), 'pull order_items');
+      (itemsRes.data || []).forEach(it => { (orderItemsByOrderId[it.order_id] = orderItemsByOrderId[it.order_id] || []).push(it); });
+    }
+    if (workspaceGeneration !== myGen) throw new Error('workspace changed mid-sync — aborted');
 
-    if (bs.data) { shop.name = bs.data.name || ''; shop.phone = bs.data.phone || ''; shop.addr = bs.data.address || ''; shop.autoPrint = bs.data.auto_print !== false; }
-    if (rt.data) { rates.box = rt.data.box || null; rates.tray = rt.data.tray || null; rates.piece = rt.data.piece || null; }
-
-    // Extract __AV_META__ (partySales, order payment modes, supplier payments)
     let syncMeta = null;
     const rawUdhar = (udh.data || []).filter(row => {
       if (row.customer_name === '__AV_META__') {
@@ -633,18 +647,11 @@ const SyncService = (function () {
       return true;
     }).sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
 
-    // Orders + items
-    const cloudOrders = ords.data || [];
     let maxLocalId = 0;
     const cloudIdToLocalId = {};
     const cloudIdByLocalOrderId = {};
-    const orderItemsByOrderId = {};
-    if (cloudOrders.length) {
-      const itemsRes = await run(c.from('order_items').select('*').eq('user_id', userId), 'pull order_items');
-      (itemsRes.data || []).forEach(it => { (orderItemsByOrderId[it.order_id] = orderItemsByOrderId[it.order_id] || []).push(it); });
-    }
     const orderPayMap = (syncMeta && syncMeta.orderPay) || {};
-    orders = sanitizeOrders(cloudOrders.map(o => {
+    const nextOrders = sanitizeOrders(cloudOrders.map(o => {
       const localId = parseInt(o.client_order_id, 10);
       const id = Number.isFinite(localId) ? localId : (++maxLocalId + 100000);
       maxLocalId = Math.max(maxLocalId, id);
@@ -664,11 +671,10 @@ const SyncService = (function () {
         ts: created.toLocaleString('en-IN'), isoDate: localIsoDate(created)
       };
     })).sort((a, b) => b.id - a.id);
-    counter = maxLocalId;
 
-    // Udhar — split by is_payment
+    let nextUdhar = {};
     rawUdhar.forEach(row => {
-      if (!udhar[row.customer_name]) udhar[row.customer_name] = { entries: [], total: 0, settlements: [] };
+      if (!nextUdhar[row.customer_name]) nextUdhar[row.customer_name] = { entries: [], total: 0, settlements: [] };
       const rowDate = new Date(row.created_at);
       const ts = rowDate.toLocaleString('en-IN');
       const isoDate = localIsoDate(rowDate);
@@ -679,26 +685,24 @@ const SyncService = (function () {
           paymentMode = 'online'; cashAmt = 0; onlineAmt = row.amount;
         } else if (noteStr.startsWith('Settlement|split|')) {
           const parts = noteStr.split('|');
-          const c = safeNum(parts[2]), o = safeNum(parts[3]);
-          if (c > 0 && o > 0) { paymentMode = 'split'; cashAmt = c; onlineAmt = o; }
-          else if (o > 0) { paymentMode = 'online'; cashAmt = 0; onlineAmt = o; }
+          const cVal = safeNum(parts[2]), oVal = safeNum(parts[3]);
+          if (cVal > 0 && oVal > 0) { paymentMode = 'split'; cashAmt = cVal; onlineAmt = oVal; }
+          else if (oVal > 0) { paymentMode = 'online'; cashAmt = 0; onlineAmt = oVal; }
         }
-        udhar[row.customer_name].settlements.push({ amt: row.amount, paymentMode, cashAmt, onlineAmt, ts, isoDate, _cloudId: row.id });
+        nextUdhar[row.customer_name].settlements.push({ amt: row.amount, paymentMode, cashAmt, onlineAmt, ts, isoDate, _cloudId: row.id });
       } else {
         const localOrderId = row.order_id ? cloudIdToLocalId[row.order_id] : null;
-        udhar[row.customer_name].entries.push({ orderId: localOrderId || null, amt: row.amount, itemDesc: row.note || '', boxes: 0, trays: 0, pieces: 0, totalEggs: 0, ts, settled: false, _cloudId: row.id });
+        nextUdhar[row.customer_name].entries.push({ orderId: localOrderId || null, amt: row.amount, itemDesc: row.note || '', boxes: 0, trays: 0, pieces: 0, totalEggs: 0, ts, settled: false, _cloudId: row.id });
       }
     });
-    Object.keys(udhar).forEach(name => {
-      const paid = udhar[name].settlements.reduce((s, p) => s + p.amt, 0);
-      const owed = udhar[name].entries.reduce((s, e) => s + e.amt, 0);
-      udhar[name].total = Math.max(0, +(owed - paid).toFixed(2));
+    Object.keys(nextUdhar).forEach(name => {
+      const paid = nextUdhar[name].settlements.reduce((s, p) => s + p.amt, 0);
+      const owed = nextUdhar[name].entries.reduce((s, e) => s + e.amt, 0);
+      nextUdhar[name].total = Math.max(0, +(owed - paid).toFixed(2));
     });
 
-    // Stock — reconstruct log + current total from stock_transactions.
-    // Sign convention (see pushAll comment): purchase=+, sale=-, adjustment=-
     let eggTotal = 0;
-    stockLog = (stx.data || []).map(row => {
+    const nextStockLog = (stx.data || []).map(row => {
       const rowDate = new Date(row.created_at);
       const ts = rowDate.toLocaleString('en-IN');
       const isoDate = localIsoDate(rowDate);
@@ -706,45 +710,45 @@ const SyncService = (function () {
       const bd = eggBD(row.eggs);
       return { ts, isoDate, type: row.type === 'purchase' ? 'IN' : 'OUT', boxes: bd.boxes, trays: bd.trays, pieces: bd.pieces, note: row.reference || '', _cloudId: row.id, _ms: rowDate.getTime() };
     }).sort((a, b) => b._ms - a._ms).map(({ _ms, ...rest }) => rest);
-    stock.eggs = Math.max(0, eggTotal);
 
-    // Suppliers ledger
+    let nextCustLedger = {};
     const custPayMap = (syncMeta && syncMeta.custPayments) || {};
-    (sup.data || []).forEach(s => { custLedger[s.name] = { phone: '', entries: [], payments: custPayMap[s.name] || [], totalOwed: 0, totalBoxesBought: 0 }; });
+    (sup.data || []).forEach(s => { nextCustLedger[s.name] = { phone: '', entries: [], payments: custPayMap[s.name] || [], totalOwed: 0, totalBoxesBought: 0 }; });
     (se.data || []).slice().sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()).forEach(row => {
-      if (!custLedger[row.supplier_name]) custLedger[row.supplier_name] = { phone: '', entries: [], payments: custPayMap[row.supplier_name] || [], totalOwed: 0, totalBoxesBought: 0 };
+      if (!nextCustLedger[row.supplier_name]) nextCustLedger[row.supplier_name] = { phone: '', entries: [], payments: custPayMap[row.supplier_name] || [], totalOwed: 0, totalBoxesBought: 0 };
       const bd = eggBD(row.type === 'piece' ? row.qty : row.type === 'tray' ? row.qty * TE : row.qty * BE);
       const rowDate = new Date(row.created_at);
       const ts = rowDate.toLocaleString('en-IN');
       const isoDate = localIsoDate(rowDate);
-      custLedger[row.supplier_name].entries.push({ type: row.type, qty: row.qty, ratePerEgg: row.rate, eggs: bd.boxes * BE + bd.trays * TE + bd.pieces, boxes: bd.boxes, trays: bd.trays, pieces: bd.pieces, amt: row.amount, origAmt: row.amount, isCredit: !!row.is_credit, paid: !row.is_credit, ts, isoDate, _cloudId: row.id });
-      if (row.is_credit) custLedger[row.supplier_name].totalOwed = +(custLedger[row.supplier_name].totalOwed + row.amount).toFixed(2);
-      custLedger[row.supplier_name].totalBoxesBought += bd.boxes;
+      nextCustLedger[row.supplier_name].entries.push({ type: row.type, qty: row.qty, ratePerEgg: row.rate, eggs: bd.boxes * BE + bd.trays * TE + bd.pieces, boxes: bd.boxes, trays: bd.trays, pieces: bd.pieces, amt: row.amount, origAmt: row.amount, isCredit: !!row.is_credit, paid: !row.is_credit, ts, isoDate, _cloudId: row.id });
+      if (row.is_credit) nextCustLedger[row.supplier_name].totalOwed = +(nextCustLedger[row.supplier_name].totalOwed + row.amount).toFixed(2);
+      nextCustLedger[row.supplier_name].totalBoxesBought += bd.boxes;
     });
 
-    if (syncMeta && Array.isArray(syncMeta.partySales)) {
-      partySales = sanitizePartySales(syncMeta.partySales);
-    }
+    const nextPartySales = (syncMeta && Array.isArray(syncMeta.partySales)) ? sanitizePartySales(syncMeta.partySales) : [];
+    nextUdhar = sanitizeUdhar(nextUdhar);
+    nextCustLedger = sanitizeCustLedger(nextCustLedger);
 
-    // Final normalization pass — cloud rows should already be well-typed
-    // (Postgres numeric columns), but this guarantees the same safe
-    // shape as every other entry point regardless.
-    udhar = sanitizeUdhar(udhar);
-    custLedger = sanitizeCustLedger(custLedger);
-    if (typeof reconcilePartyUdharEntries === 'function') reconcilePartyUdharEntries({ silent: true });
+    return {
+      userId,
+      bs: bs.data || null,
+      rt: rt.data || null,
+      orders: nextOrders,
+      counter: maxLocalId,
+      udhar: nextUdhar,
+      stockEggs: Math.max(0, eggTotal),
+      stockLog: nextStockLog,
+      custLedger: nextCustLedger,
+      partySales: nextPartySales,
+      cloudIdByLocalOrderId
+    };
+  }
 
-    // Everything just pulled counts as already-synced so the next push
-    // doesn't immediately re-insert what we just restored. Fingerprints
-    // are computed with the exact same row shape pushAll() uses for
-    // each table, so a push immediately after a pull correctly sees
-    // "unchanged" and skips them — same incremental behavior applies
-    // right away rather than only from the second sync onward.
+  async function buildFingerprintsForState(userId, cloudIdByLocalOrderId) {
     const fp = { orders: {}, stock: {}, udhar: {}, supplier: {}, orderItems: {}, customers: {} };
     const walkinNames = new Set(['Walk-in', 'सामान्य ग्राहक']);
     for (const o of orders) {
       if (o.cname && !walkinNames.has(o.cname)) fp.customers[o.cname] = o.cphone || fp.customers[o.cname] || '';
-    }
-    for (const o of orders) {
       const cloudId = cloudIdByLocalOrderId[o.id];
       if (!cloudId) continue;
       const sig = fingerprint({
@@ -753,12 +757,6 @@ const SyncService = (function () {
         items: (o.items || []).map(it => [it.id, it.type, it.qty, it.ur, it.amt])
       });
       fp.orders[o.id] = { sig, cloudId };
-      // Populate orderItems too (spec item 1 fix) — otherwise a push
-      // immediately after this pull would see fp.orderItems as empty
-      // and wrongly conclude every item on every order was "removed
-      // locally", deleting them all from the cloud right after
-      // restoring them. Must mirror pushAll()'s own item-id formula
-      // exactly so the ids line up.
       for (const it of (o.items || [])) {
         const itemId = await AndaUUID.v5('order_item:' + userId + ':' + o.id + ':' + it.id);
         fp.orderItems[itemId] = { orderId: o.id, itemId: it.id };
@@ -810,122 +808,132 @@ const SyncService = (function () {
         fp.supplier[id] = fingerprint({ id, user_id: userId, supplier_name: name, type: e.type, qty: e.qty, rate: e.ratePerEgg || 0, amount: e.origAmt != null ? e.origAmt : e.amt, is_credit: !!e.isCredit });
       }
     }
+    return fp;
+  }
+
+  function applyCloudShopPreservingLocalPrinter(bs) {
+    if (!bs) return;
+    // Preserve device-local printer calibration settings so cloud sync
+    // NEVER resets paperWidth, printableWidthMm, printLeftMarginMm, etc.
+    shop = Object.assign({}, shop, {
+      name: bs.name || '',
+      phone: bs.phone || '',
+      addr: bs.address || '',
+      autoPrint: bs.auto_print !== false
+    });
+  }
+
+  // ── PULL (cloud restore — new device / empty local account) ─────────
+  async function pullAll() {
+    const snap = await fetchCloudSnapshot();
+    if (!snap) return false;
+
+    di = []; dc = 0;
+    applyCloudShopPreservingLocalPrinter(snap.bs);
+    if (snap.rt) { rates.box = snap.rt.box || null; rates.tray = snap.rt.tray || null; rates.piece = snap.rt.piece || null; }
+    orders = snap.orders;
+    counter = snap.counter;
+    udhar = snap.udhar;
+    stock = { eggs: snap.stockEggs };
+    stockLog = snap.stockLog;
+    custLedger = snap.custLedger;
+    partySales = snap.partySales;
+    if (typeof reconcilePartyUdharEntries === 'function') reconcilePartyUdharEntries({ silent: true });
+
+    const fp = await buildFingerprintsForState(snap.userId, snap.cloudIdByLocalOrderId);
     saveFingerprints(fp);
     _lastPullAt = Date.now();
-
     return true;
   }
 
-  // Pulls cloud data onto an already-populated local device without
-  // losing unsynced offline changes. When this device has NO pending
-  // local edits (!SyncQueue.isDirty()), cloud records become the
-  // latest source of truth (so records created on another device like a
-  // MacBook immediately appear on Windows, and vice versa). When this
-  // device DOES have unsynced offline edits, cloud and local records
-  // are merged safely so neither device's work is lost.
+  // Non-destructive pull & merge: NEVER calls resetBusinessState(), NEVER
+  // drops unsynced offline records, and NEVER overwrites device printer settings.
   async function pullAndMerge() {
     const c = client(); const userId = uid();
     if (!c || !userId) return false;
-    const myGen = workspaceGeneration;
     const isDirty = (typeof SyncQueue !== 'undefined') && SyncQueue.isDirty();
 
+    const snap = await fetchCloudSnapshot();
+    if (!snap) return false;
+
     if (!isDirty) {
-      const pulled = await pullAll();
-      if (workspaceGeneration !== myGen) return false;
-      if (pulled) {
-        if (typeof svQuiet === 'function') svQuiet(); else sv();
-        if (typeof refreshAllWorkspaceUI === 'function') refreshAllWorkspaceUI();
-      }
-      return pulled;
+      applyCloudShopPreservingLocalPrinter(snap.bs);
+      if (snap.rt) { rates.box = snap.rt.box || null; rates.tray = snap.rt.tray || null; rates.piece = snap.rt.piece || null; }
+      orders = snap.orders;
+      counter = snap.counter;
+      udhar = snap.udhar;
+      stock = { eggs: snap.stockEggs };
+      stockLog = snap.stockLog;
+      custLedger = snap.custLedger;
+      partySales = snap.partySales;
+      if (typeof reconcilePartyUdharEntries === 'function') reconcilePartyUdharEntries({ silent: true });
+      const fp = await buildFingerprintsForState(snap.userId, snap.cloudIdByLocalOrderId);
+      saveFingerprints(fp);
+      _lastPullAt = Date.now();
+      if (typeof svQuiet === 'function') svQuiet(); else sv();
+      if (typeof refreshAllWorkspaceUI === 'function') refreshAllWorkspaceUI();
+      return true;
     }
 
-    // Device has unsynced offline edits: snapshot local first, pull cloud, then merge.
-    const localSnap = {
-      rates: JSON.parse(JSON.stringify(rates)),
-      shop: JSON.parse(JSON.stringify(shop)),
-      orders: JSON.parse(JSON.stringify(orders)),
-      counter,
-      partySales: JSON.parse(JSON.stringify(partySales)),
-      udhar: JSON.parse(JSON.stringify(udhar)),
-      stock: JSON.parse(JSON.stringify(stock)),
-      stockLog: JSON.parse(JSON.stringify(stockLog)),
-      custLedger: JSON.parse(JSON.stringify(custLedger))
-    };
-
-    const pulled = await pullAll();
-    if (workspaceGeneration !== myGen) return false;
-    if (!pulled) {
-      // Nothing in cloud yet — restore local snapshot and let pushAll upload it.
-      applyPayload(localSnap);
-      return false;
-    }
-
-    // Merge orders: keep all cloud orders + any local orders not yet in cloud
-    const cloudOrderSigs = new Set(orders.map(o => `${o.ts}|${o.totalAmt}|${o.cname}`));
-    const cloudOrderIds = new Set(orders.map(o => o.id));
-    let nextId = Math.max(counter, localSnap.counter, ...orders.map(o => o.id), ...localSnap.orders.map(o => o.id), 0);
-    for (const lo of localSnap.orders) {
-      const sig = `${lo.ts}|${lo.totalAmt}|${lo.cname}`;
-      if (cloudOrderSigs.has(sig)) continue;
-      const mergedOrder = Object.assign({}, lo);
-      if (cloudOrderIds.has(mergedOrder.id)) mergedOrder.id = ++nextId;
-      cloudOrderIds.add(mergedOrder.id);
+    // Device has unsynced offline edits: keep ALL local edits, rates, shop &
+    // stock intact, and ONLY add missing cloud records additively.
+    const localOrderSigs = new Set(orders.map(o => `${o.ts}|${o.totalAmt}|${o.cname}`));
+    const localOrderIds = new Set(orders.map(o => o.id));
+    let nextId = Math.max(counter, snap.counter, ...orders.map(o => o.id), ...snap.orders.map(o => o.id), 0);
+    for (const co of snap.orders) {
+      const sig = `${co.ts}|${co.totalAmt}|${co.cname}`;
+      if (localOrderSigs.has(sig)) continue;
+      const mergedOrder = Object.assign({}, co);
+      if (localOrderIds.has(mergedOrder.id)) mergedOrder.id = ++nextId;
+      localOrderIds.add(mergedOrder.id);
       orders.push(mergedOrder);
     }
     orders.sort((a, b) => b.id - a.id);
     counter = Math.max(nextId, orders.reduce((m, o) => Math.max(m, o.id), 0));
 
-    // Merge partySales by id
     const psById = new Map();
     partySales.forEach(s => psById.set(s.id, s));
-    localSnap.partySales.forEach(s => { if (!psById.has(s.id)) psById.set(s.id, s); });
+    snap.partySales.forEach(s => { if (!psById.has(s.id)) psById.set(s.id, s); });
     partySales = Array.from(psById.values()).sort((a, b) => b.id - a.id);
 
-    // Merge udhar entries & settlements
-    Object.keys(localSnap.udhar).forEach(name => {
-      if (!udhar[name]) { udhar[name] = localSnap.udhar[name]; return; }
+    Object.keys(snap.udhar).forEach(name => {
+      if (!udhar[name]) { udhar[name] = snap.udhar[name]; return; }
       const entrySigs = new Set(udhar[name].entries.map(e => `${e.ts}|${e.amt}|${e.itemDesc}`));
-      localSnap.udhar[name].entries.forEach(e => {
-        const k = `${e.ts}|${e.amt}|${e.itemDesc}`;
-        if (!entrySigs.has(k)) udhar[name].entries.unshift(e);
+      snap.udhar[name].entries.forEach(e => {
+        if (!entrySigs.has(`${e.ts}|${e.amt}|${e.itemDesc}`)) udhar[name].entries.push(e);
       });
       const settleSigs = new Set(udhar[name].settlements.map(s => `${s.ts}|${s.amt}`));
-      localSnap.udhar[name].settlements.forEach(s => {
-        const k = `${s.ts}|${s.amt}`;
-        if (!settleSigs.has(k)) udhar[name].settlements.unshift(s);
+      snap.udhar[name].settlements.forEach(s => {
+        if (!settleSigs.has(`${s.ts}|${s.amt}`)) udhar[name].settlements.push(s);
       });
       const paid = udhar[name].settlements.reduce((s, p) => s + safeNum(p.amt), 0);
       const owed = udhar[name].entries.reduce((s, e) => s + safeNum(e.amt), 0);
       udhar[name].total = Math.max(0, +(owed - paid).toFixed(2));
     });
 
-    // Merge suppliers
-    Object.keys(localSnap.custLedger).forEach(name => {
-      if (!custLedger[name]) { custLedger[name] = localSnap.custLedger[name]; return; }
+    Object.keys(snap.custLedger).forEach(name => {
+      if (!custLedger[name]) { custLedger[name] = snap.custLedger[name]; return; }
       const entrySigs = new Set(custLedger[name].entries.map(e => `${e.ts}|${e.amt}|${e.type}|${e.qty}`));
-      localSnap.custLedger[name].entries.forEach(e => {
+      snap.custLedger[name].entries.forEach(e => {
         if (!entrySigs.has(`${e.ts}|${e.amt}|${e.type}|${e.qty}`)) {
-          custLedger[name].entries.unshift(e);
+          custLedger[name].entries.push(e);
           if (e.isCredit && !e.paid) custLedger[name].totalOwed = +(custLedger[name].totalOwed + safeNum(e.amt)).toFixed(2);
           custLedger[name].totalBoxesBought += safeNum(e.boxes);
         }
       });
       const paySigs = new Set((custLedger[name].payments || []).map(p => `${p.ts}|${p.amt}`));
-      (localSnap.custLedger[name].payments || []).forEach(p => {
-        if (!paySigs.has(`${p.ts}|${p.amt}`)) custLedger[name].payments.unshift(p);
+      (snap.custLedger[name].payments || []).forEach(p => {
+        if (!paySigs.has(`${p.ts}|${p.amt}`)) custLedger[name].payments.push(p);
       });
     });
 
-    // Merge stockLog & preserve local stock edits
     const logSigs = new Set(stockLog.map(l => `${l.ts}|${l.type}|${l.note}`));
-    localSnap.stockLog.forEach(l => {
-      if (!logSigs.has(`${l.ts}|${l.type}|${l.note}`)) stockLog.unshift(l);
+    snap.stockLog.forEach(l => {
+      if (!logSigs.has(`${l.ts}|${l.type}|${l.note}`)) stockLog.push(l);
     });
-    stock.eggs = localSnap.stock.eggs;
-    rates = localSnap.rates;
-    shop = localSnap.shop;
 
-    if (typeof reconcilePartyUdharEntries === 'function') reconcilePartyUdharEntries();
+    if (typeof reconcilePartyUdharEntries === 'function') reconcilePartyUdharEntries({ silent: true });
+    _lastPullAt = Date.now();
     if (typeof svQuiet === 'function') svQuiet();
     if (typeof refreshAllWorkspaceUI === 'function') refreshAllWorkspaceUI();
     return true;
@@ -988,7 +996,7 @@ const SyncService = (function () {
 
   function startBackgroundSync() {
     if (!client()) { setSyncStatus('unconfigured'); return; }
-    syncInBackground(true);
+    syncInBackground(false);
     clearInterval(timer);
     timer = setInterval(() => { if (SyncQueue.isDirty() && navigator.onLine) syncInBackground(false); }, 45000);
   }
@@ -998,7 +1006,9 @@ const SyncService = (function () {
     timer = null;
   }
 
-  window.addEventListener('online', () => { isOnline = true; if (AuthService.getUser()) syncInBackground(true); });
+  // On Wi-Fi reconnect, ALWAYS push pending local edits up cleanly —
+  // never overwrite an active offline session with a destructive pull.
+  window.addEventListener('online', () => { isOnline = true; if (AuthService.getUser()) syncInBackground(false); });
   window.addEventListener('offline', () => { isOnline = false; if (AuthService.getUser()) setSyncStatus(SyncQueue.isDirty() ? 'waiting' : 'off'); });
 
   // ── DELETE ALL CLOUD DATA (separate, far more destructive than a
