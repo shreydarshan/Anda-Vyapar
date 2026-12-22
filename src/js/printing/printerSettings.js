@@ -108,11 +108,9 @@ const PrinterSettings = (function () {
         ? printers.find(p => p.name === shop.selectedPrinter)
         : printers.find(p => p.isDefault) || printers[0];
       if (!target) return false;
-      // Electron/Windows PrinterInfo.status: 0 = idle/ready. Other
-      // platforms often don't report this field at all — treat an
-      // absent status as "unknown, assume installed = ready" rather
-      // than blocking printing on platforms that don't expose it.
-      if (typeof target.status === 'number' && target.status !== 0) return false;
+      // Do not hard-block on target.status !== 0: after a power fluctuation,
+      // Windows leaves status non-zero while an errored job sits in the spooler,
+      // and av-print-receipt clears stuck/errored jobs automatically.
       return true;
     } catch (e) { return false; }
   }

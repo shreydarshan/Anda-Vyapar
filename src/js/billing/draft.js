@@ -373,10 +373,9 @@ function placeOrder() {
       curSlipOrder = o;
       toast((lang === 'hi' ? 'ऑर्डर दिया गया #' : 'Order placed #') + counter, 'ts');
 
-      // Save is already durable at this point. Printing happens next,
-      // and we wait for it to actually finish before resetting the
-      // form for the next customer — per the requested workflow.
-      await handleBillPrinting(o);
+      // Save is already durable at this point. Dispatch printing immediately
+      // without blocking the billing form so the next order can start right away.
+      handleBillPrinting(o).catch(() => {});
     } finally {
       _placingOrder = false;
       if (placeBtn) placeBtn.disabled = false;

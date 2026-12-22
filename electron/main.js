@@ -12,6 +12,7 @@ const fs = require('fs');
 const fsp = fs.promises;
 const os = require('os');
 const { Worker } = require('worker_threads');
+const { execFile } = require('child_process');
 
 // Windows-only renderer freeze workaround.
 if (process.platform === 'win32') {
@@ -391,135 +392,173 @@ ipcMain.handle('av-get-printers', async () => {
   }
 });
 
-// Render receipt HTML in a hidden window and print it.
-ipcMain.handle(
-  'av-print-receipt',
-  async (event, html, printerName, showDialog) => {
-    return new Promise(resolve => {
-      const printWin = new BrowserWindow({
-        show: false,
-        webPreferences: {
-          offscreen: false,
-          contextIsolation: true,
-          nodeIntegration: false
-        }
-      });
+// Clear errored / stuck OS print-spooler jobs so one power-fluctuation
+// failure never blocks all subsequent slips.
+function clearStuckPrintJobs(printerName) {
+  return new Promise(resolve => {
+    try {
+      if (process.platform === 'win32') {
+        const ps = [
+          '$p = $env:AV_PRINTER_NAME;',
+          '$jobs = if ($p) { Get-PrintJob -PrinterName $p -ErrorAction SilentlyContinue } else { Get-Printer -ErrorAction SilentlyContinue | ForEach-Object { Get-PrintJob -PrinterName $_.Name -ErrorAction SilentlyContinue } };',
+          "$jobs | Where-Object { $_.JobStatus -match 'Error|Offline|Blocked|PaperOut|Paused|Deleting|Restart' -or $_.SubmittedTime -lt (Get-Date).AddSeconds(-12) } | Remove-PrintJob -Confirm:$false -ErrorAction SilentlyContinue"
+        ].join(' ');
+        execFile(
+          'powershell.exe',
+          ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', ps],
+          {
+            windowsHide: true,
+            timeout: 3000,
+            env: Object.assign({}, process.env, { AV_PRINTER_NAME: printerName || '' })
+          },
+          () => resolve()
+        );
+        return;
+      }
+      const args = printerName ? ['-a', printerName] : ['-a'];
+      execFile('cancel', args, { timeout: 2000 }, () => resolve());
+    } catch (e) {
+      resolve();
+    }
+  });
+}
 
-      let completed = false;
-      let printTimeout = null;
+// Persistent pre-warmed hidden print window for instant receipt printing.
+let _sharedPrintWin = null;
+let _printQueue = Promise.resolve();
 
-      const finish = result => {
-        if (completed) return;
-        completed = true;
-        if (printTimeout) {
-          clearTimeout(printTimeout);
-          printTimeout = null;
-        }
+function ensurePrintWindow() {
+  if (_sharedPrintWin && !_sharedPrintWin.isDestroyed()) return _sharedPrintWin;
+  _sharedPrintWin = new BrowserWindow({
+    show: false,
+    webPreferences: {
+      offscreen: false,
+      contextIsolation: true,
+      nodeIntegration: false
+    }
+  });
+  _sharedPrintWin.on('closed', () => { _sharedPrintWin = null; });
+  return _sharedPrintWin;
+}
 
+function prewarmPrintWindow() {
+  try {
+    const win = ensurePrintWindow();
+    if (win.webContents.getURL() === '') {
+      win.loadURL('data:text/html;charset=utf-8,<html><body></body></html>').catch(() => {});
+    }
+  } catch (e) {}
+}
+
+function runSinglePrintAttempt(html, printerName, showDialog) {
+  return new Promise(resolve => {
+    const printWin = ensurePrintWindow();
+    let completed = false;
+    let printTimeout = null;
+
+    const cleanupListeners = () => {
+      try {
         if (!printWin.isDestroyed()) {
-          printWin.close();
+          printWin.webContents.removeListener('did-fail-load', onFailLoad);
+          printWin.webContents.removeListener('did-finish-load', onFinishLoad);
         }
+      } catch (e) {}
+    };
 
-        resolve(result);
+    const finish = result => {
+      if (completed) return;
+      completed = true;
+      if (printTimeout) {
+        clearTimeout(printTimeout);
+        printTimeout = null;
+      }
+      cleanupListeners();
+      resolve(result);
+    };
+
+    const onFailLoad = () => {
+      finish({ ok: false, error: 'Failed to render receipt' });
+    };
+
+    const onFinishLoad = async () => {
+      const opts = {
+        silent: !showDialog,
+        printBackground: true,
+        margins: { marginType: 'custom', top: 0, bottom: 0, left: 0, right: 0 }
       };
 
-      printTimeout = setTimeout(() => {
-        finish({
-          ok: false,
-          error: 'Print timed out'
-        });
-      }, 30000);
+      try {
+        const contentPx = await printWin.webContents.executeJavaScript('document.body.scrollHeight');
+        const widthMatch = html.match(/html,body\{[^}]*width:([\d.]+)mm/);
+        const widthMm = widthMatch ? parseFloat(widthMatch[1]) : 80;
+        const contentMm = typeof contentPx === 'number' && contentPx > 0 ? contentPx * 25.4 / 96 : 150;
+        const heightMm = Math.min(1500, Math.max(30, contentMm + 5));
+        opts.pageSize = {
+          width: Math.round(widthMm * 1000),
+          height: Math.round(heightMm * 1000)
+        };
+      } catch (e) {
+        // Keep printing even if content measurement fails.
+      }
 
-      printWin.webContents.once(
-        'did-fail-load',
-        () => {
-          finish({
-            ok: false,
-            error: 'Failed to render receipt'
-          });
-        }
-      );
+      if (printerName && !showDialog) {
+        opts.deviceName = printerName;
+      }
 
-      printWin.webContents.once(
-        'did-finish-load',
-        async () => {
-          const opts = {
-            silent: !showDialog,
-            printBackground: true,
-            margins: {
-              marginType: 'custom',
-              top: 0,
-              bottom: 0,
-              left: 0,
-              right: 0
-            }
-          };
-
-          try {
-            const contentPx =
-              await printWin.webContents.executeJavaScript(
-                'document.body.scrollHeight'
-              );
-
-            const widthMatch = html.match(
-              /html,body\{[^}]*width:([\d.]+)mm/
-            );
-
-            const widthMm = widthMatch
-              ? parseFloat(widthMatch[1])
-              : 80;
-
-            const contentMm =
-              typeof contentPx === 'number' && contentPx > 0
-                ? contentPx * 25.4 / 96
-                : 150;
-
-            const heightMm = Math.min(
-              1500,
-              Math.max(30, contentMm + 5)
-            );
-
-            opts.pageSize = {
-              width: Math.round(widthMm * 1000),
-              height: Math.round(heightMm * 1000)
-            };
-          } catch (e) {
-            // Keep printing even if content measurement fails.
-          }
-
-          if (printerName && !showDialog) {
-            opts.deviceName = printerName;
-          }
-
-          try {
-            printWin.webContents.print(
-              opts,
-              (success, reason) => {
-                if (success) {
-                  finish({ ok: true });
-                } else {
-                  finish({
-                    ok: false,
-                    error: reason || 'Print failed',
-                    cancelled: reason === 'cancelled'
-                  });
-                }
-              }
-            );
-          } catch (e) {
+      try {
+        printWin.webContents.print(opts, (success, reason) => {
+          if (success) {
+            finish({ ok: true });
+          } else {
             finish({
               ok: false,
-              error: e.message || 'Print failed'
+              error: reason || 'Print failed',
+              cancelled: reason === 'cancelled'
             });
           }
-        }
-      );
+        });
+      } catch (e) {
+        finish({ ok: false, error: e.message || 'Print failed' });
+      }
+    };
 
-      printWin.loadURL(
-        'data:text/html;charset=utf-8,' +
-        encodeURIComponent(html)
-      );
+    printTimeout = setTimeout(() => {
+      // Destroy wedged window so the next print gets a fresh renderer.
+      try { if (!printWin.isDestroyed()) printWin.destroy(); } catch (e) {}
+      finish({ ok: false, timedOut: true, error: 'Print timed out' });
+    }, 10000);
+
+    printWin.webContents.once('did-fail-load', onFailLoad);
+    printWin.webContents.once('did-finish-load', onFinishLoad);
+    printWin.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html)).catch(() => {
+      finish({ ok: false, error: 'Failed to load receipt' });
     });
+  });
+}
+
+// Render receipt HTML in the pre-warmed hidden window and print it.
+// If a print fails or times out (e.g. power fluctuation), automatically
+// clears errored OS spooler jobs and retries once so subsequent slips
+// never get jammed behind a failed job.
+ipcMain.handle(
+  'av-print-receipt',
+  (event, html, printerName, showDialog) => {
+    const task = _printQueue.then(async () => {
+      const first = await runSinglePrintAttempt(html, printerName, showDialog);
+      if (first.ok || first.cancelled) return first;
+
+      await clearStuckPrintJobs(printerName);
+      if (showDialog) return first;
+
+      // Retry once after clearing any stuck/errored spooler documents.
+      const retry = await runSinglePrintAttempt(html, printerName, showDialog);
+      if (!retry.ok && !retry.cancelled) {
+        await clearStuckPrintJobs(printerName);
+      }
+      return retry;
+    });
+    _printQueue = task.catch(() => {});
+    return task;
   }
 );
 
@@ -558,6 +597,7 @@ function createWindow() {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.show();
       mainWindow.focus();
+      prewarmPrintWindow();
     }
   });
 
@@ -591,6 +631,9 @@ function createWindow() {
         flushTimeout = null;
       }
 
+      if (_sharedPrintWin && !_sharedPrintWin.isDestroyed()) {
+        try { _sharedPrintWin.destroy(); } catch (e) {}
+      }
       if (win && !win.isDestroyed()) {
         win.close();
       }

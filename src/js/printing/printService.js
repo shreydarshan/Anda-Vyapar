@@ -68,11 +68,13 @@ function openPartySlipModal(s){
 // before resetting the billing form for the next customer.
 async function handleBillPrinting(o){
   openSlipModal(o); // always show the receipt for confirmation
-  // The readiness pre-check only matters for SILENT printing (it's
-  // trying to avoid firing a job at a printer that isn't there). When
-  // "show print dialog" is on, the OS dialog itself is the readiness
-  // check — it lists whatever's actually available (including virtual
-  // printers like "Print to PDF"), so skip straight to it.
+  scheduleSlipAutoClose(6000);
+  // In Electron, dispatch directly to the pre-warmed native print window
+  // without an extra getPrinters() pre-check round-trip for instant billing.
+  if (IS_ELECTRON && window.electronAPI && window.electronAPI.printReceipt) {
+    await printModalSlip();
+    return;
+  }
   const ready = shop.showPrintDialog ? true : await PrinterSettings.isReady();
   if(ready){
     await printModalSlip();
@@ -81,11 +83,14 @@ async function handleBillPrinting(o){
       ? 'बिल सेव हुआ। प्रिंटर उपलब्ध नहीं — मैन्युअल प्रिंट करें।'
       : 'Bill saved. Printer unavailable — use Print when ready.', 'ti');
   }
-  scheduleSlipAutoClose(6000);
 }
 
 async function handlePartySalePrinting(s){
   openPartySlipModal(s);
+  if (IS_ELECTRON && window.electronAPI && window.electronAPI.printReceipt) {
+    await printModalSlip();
+    return;
+  }
   const ready = shop.showPrintDialog ? true : await PrinterSettings.isReady();
   if(ready){
     await printModalSlip();
