@@ -243,6 +243,24 @@ const SyncService = (function () {
   }
 
   // ── PUSH ───────────────────────────────────────────────────────────
+  function localTsToIso(tsStr, isoDateStr) {
+    if (tsStr) {
+      const m = /^(\d{1,2})\/(\d{1,2})\/(\d{4}),?\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(am|pm)?/i.exec(String(tsStr).trim());
+      if (m) {
+        const dd = parseInt(m[1], 10), mm = parseInt(m[2], 10) - 1, yyyy = parseInt(m[3], 10);
+        let hh = parseInt(m[4], 10);
+        const min = parseInt(m[5], 10), sec = parseInt(m[6] || '0', 10);
+        const ap = (m[7] || '').toLowerCase();
+        if (ap === 'pm' && hh < 12) hh += 12;
+        else if (ap === 'am' && hh === 12) hh = 0;
+        const d = new Date(yyyy, mm, dd, hh, min, sec);
+        if (!isNaN(d.getTime())) return d.toISOString();
+      }
+    }
+    if (isoDateStr && /^\d{4}-\d{2}-\d{2}$/.test(isoDateStr)) return isoDateStr + 'T12:00:00.000Z';
+    return null;
+  }
+
   async function pushAll() {
     const c = client(); const userId = uid();
     if (!c || !userId) return false;
@@ -304,9 +322,11 @@ const SyncService = (function () {
     const PUSH_BATCH_SIZE = 200;
     const changedOrders = [];
     for (const o of orders) {
+      const createdAtIso = o.createdAtIso || localTsToIso(o.ts, o.isoDate);
       const rowShape = {
         client_order_id: String(o.id), customer_name: o.cname || 'Walk-in', customer_phone: o.cphone || '',
         is_udhar: !!o.isUdhar, total_eggs: o.totalEggs || 0, total_amount: o.totalAmt || 0,
+        created_at: createdAtIso || '',
         items: (o.items || []).map(it => [it.id, it.type, it.qty, it.ur, it.amt]) // included so an item-level edit changes the order's own fingerprint too
       };
       const sig = fingerprint(rowShape);
@@ -314,17 +334,21 @@ const SyncService = (function () {
         if (fp.orders[o.id].cloudId) orderIdMap[o.id] = fp.orders[o.id].cloudId;
         continue; // unchanged since last successful push — nothing to do
       }
-      changedOrders.push({ o, sig });
+      changedOrders.push({ o, sig, createdAtIso });
     }
     if (changedOrders.length) {
       for (let i = 0; i < changedOrders.length; i += PUSH_BATCH_SIZE) {
         checkGen(); // re-checked every batch, not just once — a long orders history means many awaited round-trips here
         const batch = changedOrders.slice(i, i + PUSH_BATCH_SIZE);
-        const orderRows = dedupeByKey(batch.map(({ o }) => ({
-          user_id: userId, client_order_id: String(o.id),
-          customer_name: o.cname || 'Walk-in', customer_phone: o.cphone || '',
-          is_udhar: !!o.isUdhar, total_eggs: o.totalEggs || 0, total_amount: o.totalAmt || 0
-        })), r => r.client_order_id);
+        const orderRows = dedupeByKey(batch.map(({ o, createdAtIso }) => {
+          const row = {
+            user_id: userId, client_order_id: String(o.id),
+            customer_name: o.cname || 'Walk-in', customer_phone: o.cphone || '',
+            is_udhar: !!o.isUdhar, total_eggs: o.totalEggs || 0, total_amount: o.totalAmt || 0
+          };
+          if (createdAtIso) row.created_at = createdAtIso;
+          return row;
+        }), r => r.client_order_id);
         const res = await run(c.from('orders').upsert(orderRows, { onConflict: 'user_id,client_order_id' }).select('id,client_order_id'), 'orders');
         (res.data || []).forEach(row => { orderIdMap[row.client_order_id] = row.id; });
 
@@ -455,8 +479,9 @@ const SyncService = (function () {
       const orderPay = {};
       (orders || []).forEach(o => {
         const pm = typeof getOrderPayMode === 'function' ? getOrderPayMode(o) : 'cash';
-        if (pm !== 'cash') {
+        if (pm !== 'cash' || o.syncUid) {
           orderPay[o.id] = { m: pm, c: safeNum(o.cashAmt), o: safeNum(o.onlineAmt) };
+          if (o.syncUid) orderPay[o.id].u = o.syncUid;
         }
       });
       const custPayments = {};
@@ -588,6 +613,13 @@ const SyncService = (function () {
     // re-treats everything from the failed point onward as unsynced
     // and retries it. Redundant, never lossy — same philosophy the
     // batch retry logic above already relies on.
+    // Verify every local order received a cloud id acknowledgement before
+    // allowing SyncQueue to mark Synced.
+    for (const o of orders) {
+      if (!orderIdMap[o.id] && !(fp.orders[o.id] && fp.orders[o.id].cloudId)) {
+        throw new Error('Partial order sync: order #' + o.id + ' not acknowledged by cloud');
+      }
+    }
     saveFingerprints(fp);
     if (typeof SyncQueue !== 'undefined' && typeof SyncQueue.markTombstonesSynced === 'function') {
       SyncQueue.markTombstonesSynced();
@@ -607,17 +639,12 @@ const SyncService = (function () {
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       if (!navigator.onLine) { _lastSyncErr = 'offline'; return false; }
       try {
-        const isDirty = (typeof SyncQueue !== 'undefined') && SyncQueue.isDirty();
-        if (isDirty) {
-          // Sacred local-first rule: unsynced offline changes MUST ALWAYS
-          // be pushed UP to cloud first, never overwritten by a pull.
-          await pushAll();
-        } else if (pullFirst && (Date.now() - _lastPullAt > 5000)) {
+        if (pullFirst || (Date.now() - _lastPullAt > 5000)) {
+          // Safe non-destructive pull & merge resolves offline ID collisions
+          // via syncUid before pushAll() writes upserts to Supabase.
           await pullAndMerge();
-          await pushAll();
-        } else {
-          await pushAll();
         }
+        await pushAll();
         return true;
       }
       catch (e) {
@@ -689,13 +716,16 @@ const SyncService = (function () {
       const cashAmt = (isPartialUdhar || (!o.is_udhar && pmInfo)) ? safeNum(pmInfo.c) : (o.is_udhar ? 0 : o.total_amount);
       const onlineAmt = (isPartialUdhar || (!o.is_udhar && pmInfo)) ? safeNum(pmInfo.o) : 0;
       const udharAmt = isPartialUdhar ? Math.max(0, +(safeNum(o.total_amount) - cashAmt - onlineAmt).toFixed(2)) : (o.is_udhar ? safeNum(o.total_amount) : 0);
-      return {
+      const obj = {
         id, cname: o.customer_name, cphone: o.customer_phone || '', items,
         totalEggs: o.total_eggs, totalAmt: o.total_amount,
         paid: !o.is_udhar, isUdhar: !!o.is_udhar,
         paymentMode, cashAmt, onlineAmt, udharAmt,
-        ts: created.toLocaleString('en-IN'), isoDate: localIsoDate(created)
+        ts: created.toLocaleString('en-IN'), isoDate: localIsoDate(created),
+        createdAtIso: o.created_at || created.toISOString()
       };
+      if (pmInfo && pmInfo.u) obj.syncUid = pmInfo.u;
+      return obj;
     })).sort((a, b) => b.id - a.id);
 
     let nextUdhar = {};
@@ -780,6 +810,7 @@ const SyncService = (function () {
       const sig = fingerprint({
         client_order_id: String(o.id), customer_name: o.cname || 'Walk-in', customer_phone: o.cphone || '',
         is_udhar: !!o.isUdhar, total_eggs: o.totalEggs || 0, total_amount: o.totalAmt || 0,
+        created_at: o.createdAtIso || localTsToIso(o.ts, o.isoDate) || '',
         items: (o.items || []).map(it => [it.id, it.type, it.qty, it.ur, it.amt])
       });
       fp.orders[o.id] = { sig, cloudId };
@@ -807,7 +838,10 @@ const SyncService = (function () {
       const orderPay = {};
       (orders || []).forEach(o => {
         const pm = typeof getOrderPayMode === 'function' ? getOrderPayMode(o) : 'cash';
-        if (pm !== 'cash') orderPay[o.id] = { m: pm, c: safeNum(o.cashAmt), o: safeNum(o.onlineAmt) };
+        if (pm !== 'cash' || o.syncUid) {
+          orderPay[o.id] = { m: pm, c: safeNum(o.cashAmt), o: safeNum(o.onlineAmt) };
+          if (o.syncUid) orderPay[o.id].u = o.syncUid;
+        }
       });
       const custPayments = {};
       Object.keys(custLedger || {}).forEach(name => {
@@ -867,6 +901,12 @@ const SyncService = (function () {
     if (typeof reconcilePartyUdharEntries === 'function') reconcilePartyUdharEntries({ silent: true });
 
     const fp = await buildFingerprintsForState(snap.userId, snap.cloudIdByLocalOrderId);
+    // Verify every pulled order has a valid cloud id before saving fingerprints.
+    for (const o of orders) {
+      if (!(snap.cloudIdByLocalOrderId && snap.cloudIdByLocalOrderId[o.id]) && !(fp.orders[o.id] && fp.orders[o.id].cloudId)) {
+        throw new Error('Partial order pull: order #' + o.id + ' missing cloud id');
+      }
+    }
     saveFingerprints(fp);
     _lastPullAt = Date.now();
     return true;
@@ -925,27 +965,33 @@ const SyncService = (function () {
       saveSafetySnapshot('quarantine', snap);
     }
 
-    // Record-level additive + revision-aware merge for orders
+    // Record-level merge for orders strictly by unique ID / syncUid.
+    // NEVER deduplicate distinct orders by (cname, totalAmt, ts/isoDate) —
+    // consecutive identical Walk-in sales are independent transactions.
     const localOrdersBefore = orders.length;
     const localOrderById = new Map();
-    const localOrderSigs = new Set();
+    const localBySyncUid = new Map();
     orders.forEach(o => {
       localOrderById.set(o.id, o);
-      localOrderSigs.add(`${o.ts}|${o.totalAmt}|${o.cname}`);
+      if (o.syncUid) localBySyncUid.set(o.syncUid, o);
     });
     let nextId = Math.max(counter, snap.counter, ...orders.map(o => o.id), ...snap.orders.map(o => o.id), 0);
     for (const co of snap.orders) {
       if (hasTomb('order', co.id)) continue; // never resurrect locally deleted order
-      const sig = `${co.ts}|${co.totalAmt}|${co.cname}`;
-      if (localOrderSigs.has(sig)) {
-        const match = orders.find(o => `${o.ts}|${o.totalAmt}|${o.cname}` === sig);
-        if (match && !isDirty && co.paid && !match.paid) match.paid = true;
+      if (co.syncUid && localBySyncUid.has(co.syncUid)) {
+        const match = localBySyncUid.get(co.syncUid);
+        if (!isDirty && co.paid && !match.paid) match.paid = true;
         continue;
       }
       const existing = localOrderById.get(co.id);
       if (existing) {
-        const sameOrder = (existing.cname === co.cname && Math.abs(safeNum(existing.totalAmt) - safeNum(co.totalAmt)) <= 0.01 && existing.isoDate === co.isoDate);
-        if (sameOrder) {
+        const distinctOfflineCollision = (existing.syncUid && co.syncUid && existing.syncUid !== co.syncUid) ||
+          (isDirty && (existing.cname !== co.cname || Math.abs(safeNum(existing.totalAmt) - safeNum(co.totalAmt)) > 0.01));
+        if (!distinctOfflineCollision) {
+          if (!existing.syncUid && co.syncUid) {
+            existing.syncUid = co.syncUid;
+            localBySyncUid.set(co.syncUid, existing);
+          }
           if (!isDirty && co.paid && !existing.paid) existing.paid = true;
           continue;
         }
@@ -959,7 +1005,7 @@ const SyncService = (function () {
       }
       const mergedOrder = Object.assign({}, co);
       localOrderById.set(mergedOrder.id, mergedOrder);
-      localOrderSigs.add(sig);
+      if (mergedOrder.syncUid) localBySyncUid.set(mergedOrder.syncUid, mergedOrder);
       orders.push(mergedOrder);
     }
     if (orders.length < localOrdersBefore) {

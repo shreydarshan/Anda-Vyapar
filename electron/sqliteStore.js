@@ -225,6 +225,16 @@ function initSchema(db) {
     });
     migrateV1();
   }
+
+  if (currentVer < 2) {
+    const migrateV2 = db.transaction(() => {
+      const cols = db.prepare('PRAGMA table_info(orders)').all().map(c => c.name);
+      if (!cols.includes('sync_uid')) db.exec('ALTER TABLE orders ADD COLUMN sync_uid TEXT;');
+      if (!cols.includes('created_at_iso')) db.exec('ALTER TABLE orders ADD COLUMN created_at_iso TEXT;');
+      db.prepare('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)').run(2, Date.now());
+    });
+    migrateV2();
+  }
 }
 
 function getDb(accountsDir, accountKey) {
@@ -303,8 +313,8 @@ function writePayloadToDbTx(db, payload, opts = {}) {
   `);
 
   const insOrd = db.prepare(`
-    INSERT INTO orders (id, cname, cphone, total_eggs, total_amt, boxes, trays, pieces, paid, is_udhar, payment_mode, cash_amt, online_amt, udhar_amt, ts, iso_date, edit_history_json)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO orders (id, cname, cphone, total_eggs, total_amt, boxes, trays, pieces, paid, is_udhar, payment_mode, cash_amt, online_amt, udhar_amt, ts, iso_date, edit_history_json, sync_uid, created_at_iso)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   const insItem = db.prepare(`
     INSERT INTO order_items (id, order_id, type, qty, eggs, ur, amt)
@@ -331,7 +341,9 @@ function writePayloadToDbTx(db, payload, opts = {}) {
       safeNum(o.udharAmt),
       String(o.ts || ''),
       String(o.isoDate || ''),
-      Array.isArray(o.editHistory) ? JSON.stringify(o.editHistory) : null
+      Array.isArray(o.editHistory) ? JSON.stringify(o.editHistory) : null,
+      o.syncUid ? String(o.syncUid) : null,
+      o.createdAtIso ? String(o.createdAtIso) : null
     );
     const items = Array.isArray(o.items) ? o.items : [];
     for (let idx = 0; idx < items.length; idx++) {
@@ -520,6 +532,8 @@ function readPayloadFromDb(db, accountKey) {
       paymentMode: o.payment_mode, cashAmt: o.cash_amt, onlineAmt: o.online_amt, udharAmt: o.udhar_amt,
       ts: o.ts, isoDate: o.iso_date
     };
+    if (o.sync_uid) obj.syncUid = o.sync_uid;
+    if (o.created_at_iso) obj.createdAtIso = o.created_at_iso;
     if (o.edit_history_json) {
       try { obj.editHistory = JSON.parse(o.edit_history_json); } catch (e) {}
     }

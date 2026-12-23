@@ -347,15 +347,19 @@ function placeOrder() {
       const totalAmt = expectedTotal;
       window._draftFinalTotal = null;
       const bd = eggBD(totalEggs);
+      const nowIso = new Date().toISOString();
+      const syncUid = (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function')
+        ? crypto.randomUUID()
+        : ('ord_' + Date.now() + '_' + Math.random().toString(36).slice(2, 10));
       const o = {
-        id: counter, cname: cn || (lang === 'hi' ? 'सामान्य ग्राहक' : 'Walk-in'),
+        id: counter, syncUid, cname: cn || (lang === 'hi' ? 'सामान्य ग्राहक' : 'Walk-in'),
         cphone: document.getElementById('cphone').value.trim(),
         items: JSON.parse(JSON.stringify(di)), totalEggs, totalAmt,
         boxes: bd.boxes, trays: bd.trays, pieces: bd.pieces,
         paid: payInfo.paid, isUdhar: payInfo.isUdhar,
         paymentMode: payInfo.paymentMode, cashAmt: payInfo.cashAmt, onlineAmt: payInfo.onlineAmt,
         udharAmt: payInfo.udharAmt != null ? payInfo.udharAmt : (payInfo.isUdhar ? totalAmt : 0),
-        ts: nowStr(), isoDate: isoToday()
+        ts: nowStr(), isoDate: isoToday(), createdAtIso: nowIso
       };
       orders.unshift(o); // local commit — this line IS the atomic save point
       document.getElementById('order-count').textContent = orders.length;

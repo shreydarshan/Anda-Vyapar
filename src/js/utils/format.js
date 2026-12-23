@@ -140,6 +140,8 @@ function sanitizeOrder(o) {
     ts: (typeof o.ts === 'string' && o.ts) ? o.ts : nowStr(),
     isoDate: (typeof o.isoDate === 'string' && o.isoDate) ? o.isoDate : isoToday()
   };
+  if (typeof o.syncUid === 'string' && o.syncUid) out.syncUid = o.syncUid;
+  if (typeof o.createdAtIso === 'string' && o.createdAtIso) out.createdAtIso = o.createdAtIso;
   if (Array.isArray(o.editHistory)) out.editHistory = o.editHistory;
   return out;
 }
