@@ -1187,10 +1187,10 @@ const SyncService = (function () {
       if (!navigator.onLine) return;
       if (SyncQueue.isDirty()) {
         syncInBackground(false);
-      } else if (Date.now() - _lastPullAt >= 45000) {
+      } else if (Date.now() - _lastPullAt >= 15000) {
         syncInBackground(true);
       }
-    }, 45000);
+    }, 15000);
   }
 
   function stopBackgroundSync() {
@@ -1202,7 +1202,7 @@ const SyncService = (function () {
   window.addEventListener('online', () => { isOnline = true; if (AuthService.getUser()) syncInBackground(false); });
   window.addEventListener('offline', () => { isOnline = false; if (AuthService.getUser()) setSyncStatus(SyncQueue.isDirty() ? 'waiting' : 'off'); });
   window.addEventListener('focus', () => {
-    if (navigator.onLine && AuthService.getUser() && (Date.now() - _lastPullAt >= 10000)) {
+    if (navigator.onLine && AuthService.getUser() && (Date.now() - _lastPullAt >= 2500)) {
       syncInBackground(true);
     }
   });
