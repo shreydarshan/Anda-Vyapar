@@ -500,7 +500,8 @@ const SyncService = (function () {
           v: 1,
           partySales: partySales || [],
           orderPay,
-          custPayments
+          custPayments,
+          stockEggs: (stock && typeof stock.eggs === 'number') ? stock.eggs : 0
         }),
         is_payment: true
       };
@@ -539,7 +540,9 @@ const SyncService = (function () {
       let id = s._cloudId || await AndaUUID.v5('stock_tx:' + userId + ':' + s.ts + ':' + (s.note || ''));
       if (stockSigs[id]) id = await AndaUUID.v5('stock_tx:' + userId + ':' + s.ts + ':' + (s.note || '') + ':dup:' + stockRows.length);
       const type = s.type === 'IN' ? 'purchase' : (s.note && s.note.indexOf('Order #') === 0 ? 'sale' : 'adjustment');
+      const createdIso = localTsToIso(s.ts, s.isoDate);
       const row = { id, user_id: userId, type, eggs, reference: s.note || '' };
+      if (createdIso) row.created_at = createdIso;
       const sig = fingerprint(row);
       stockSigs[id] = sig;
       if (fp.stock[id] === sig) continue;
@@ -785,6 +788,10 @@ const SyncService = (function () {
     nextUdhar = sanitizeUdhar(nextUdhar);
     nextCustLedger = sanitizeCustLedger(nextCustLedger);
 
+    const authoritativeStockEggs = (syncMeta && typeof syncMeta.stockEggs === 'number')
+      ? Math.max(0, syncMeta.stockEggs)
+      : Math.max(0, eggTotal);
+
     return {
       userId,
       bs: bs.data || null,
@@ -792,7 +799,7 @@ const SyncService = (function () {
       orders: nextOrders,
       counter: maxLocalId,
       udhar: nextUdhar,
-      stockEggs: Math.max(0, eggTotal),
+      stockEggs: authoritativeStockEggs,
       stockLog: nextStockLog,
       custLedger: nextCustLedger,
       partySales: nextPartySales,
@@ -851,7 +858,13 @@ const SyncService = (function () {
       const metaId = await AndaUUID.v5('av_meta:' + userId);
       fp.udhar[metaId] = fingerprint({
         id: metaId, user_id: userId, customer_name: '__AV_META__', order_id: null, amount: 1,
-        note: JSON.stringify({ v: 1, partySales: partySales || [], orderPay, custPayments }),
+        note: JSON.stringify({
+          v: 1,
+          partySales: partySales || [],
+          orderPay,
+          custPayments,
+          stockEggs: (stock && typeof stock.eggs === 'number') ? stock.eggs : 0
+        }),
         is_payment: true
       });
     }
@@ -860,7 +873,10 @@ const SyncService = (function () {
       if (!eggs) continue;
       const id = s._cloudId || await AndaUUID.v5('stock_tx:' + userId + ':' + s.ts + ':' + (s.note || ''));
       const type = s.type === 'IN' ? 'purchase' : (s.note && s.note.indexOf('Order #') === 0 ? 'sale' : 'adjustment');
-      fp.stock[id] = fingerprint({ id, user_id: userId, type, eggs, reference: s.note || '' });
+      const createdIso = localTsToIso(s.ts, s.isoDate);
+      const row = { id, user_id: userId, type, eggs, reference: s.note || '' };
+      if (createdIso) row.created_at = createdIso;
+      fp.stock[id] = fingerprint(row);
     }
     for (const name of Object.keys(custLedger)) {
       for (const e of custLedger[name].entries) {
@@ -952,9 +968,6 @@ const SyncService = (function () {
         if (snap.rt.tray != null) rates.tray = snap.rt.tray;
         if (snap.rt.piece != null) rates.piece = snap.rt.piece;
       }
-      if (!stockLog.length && snap.stockEggs > 0) {
-        stock = { eggs: snap.stockEggs };
-      }
     }
 
     // Unexpected record-loss guard: if cloud returned dramatically fewer
@@ -1014,12 +1027,12 @@ const SyncService = (function () {
     orders.sort((a, b) => b.id - a.id);
     counter = Math.max(nextId, orders.reduce((m, o) => Math.max(m, o.id), 0));
 
-    // Record-level merge for partySales (respecting tombstones)
+    // Record-level merge for partySales (respecting tombstones & clean edits)
     const psById = new Map();
     partySales.forEach(s => psById.set(s.id, s));
     snap.partySales.forEach(s => {
       if (hasTomb('partySale', s.id)) return;
-      if (!psById.has(s.id)) psById.set(s.id, s);
+      if (!psById.has(s.id) || !isDirty) psById.set(s.id, s);
     });
     partySales = Array.from(psById.values()).sort((a, b) => b.id - a.id);
 
@@ -1056,11 +1069,41 @@ const SyncService = (function () {
       });
     });
 
-    // Record-level merge for stockLog
+    // Record-level merge for stockLog + stock.eggs synchronization
+    const fpLocal = loadFingerprints();
+    let fpStockUpdated = false;
     const logSigs = new Set(stockLog.map(l => `${l.ts}|${l.type}|${l.note}`));
+    const logCloudIds = new Set(stockLog.map(l => l._cloudId).filter(Boolean));
+    let addedEggsDelta = 0;
     snap.stockLog.forEach(l => {
-      if (!logSigs.has(`${l.ts}|${l.type}|${l.note}`)) stockLog.push(l);
+      const sig = `${l.ts}|${l.type}|${l.note}`;
+      if (l._cloudId && logCloudIds.has(l._cloudId)) return;
+      if (logSigs.has(sig)) return;
+      // Never resurrect stockLog entries that were cleared/deleted locally while dirty
+      if (isDirty && l._cloudId && fpLocal.stock && fpLocal.stock[l._cloudId]) return;
+      stockLog.push(l);
+      logSigs.add(sig);
+      if (l._cloudId) {
+        logCloudIds.add(l._cloudId);
+        if (fpLocal.stock && !fpLocal.stock[l._cloudId]) {
+          fpLocal.stock[l._cloudId] = 'merged';
+          fpStockUpdated = true;
+        }
+      }
+      const eggs = (l.boxes || 0) * BE + (l.trays || 0) * TE + (l.pieces || 0);
+      addedEggsDelta += (l.type === 'IN' ? eggs : -eggs);
     });
+    if (fpStockUpdated) saveFingerprints(fpLocal);
+    stockLog.sort((a, b) => {
+      const ta = Date.parse(localTsToIso(a.ts, a.isoDate) || '') || 0;
+      const tb = Date.parse(localTsToIso(b.ts, b.isoDate) || '') || 0;
+      return tb - ta;
+    });
+    if (!isDirty && typeof snap.stockEggs === 'number') {
+      stock = { eggs: Math.max(0, snap.stockEggs) };
+    } else if (addedEggsDelta !== 0) {
+      stock = { eggs: Math.max(0, (stock && typeof stock.eggs === 'number' ? stock.eggs : 0) + addedEggsDelta) };
+    }
 
     if (typeof reconcilePartyUdharEntries === 'function') reconcilePartyUdharEntries({ silent: true });
     _lastPullAt = Date.now();
@@ -1138,9 +1181,16 @@ const SyncService = (function () {
 
   function startBackgroundSync() {
     if (!client()) { setSyncStatus('unconfigured'); return; }
-    syncInBackground(false);
+    syncInBackground(true);
     clearInterval(timer);
-    timer = setInterval(() => { if (SyncQueue.isDirty() && navigator.onLine) syncInBackground(false); }, 45000);
+    timer = setInterval(() => {
+      if (!navigator.onLine) return;
+      if (SyncQueue.isDirty()) {
+        syncInBackground(false);
+      } else if (Date.now() - _lastPullAt >= 45000) {
+        syncInBackground(true);
+      }
+    }, 45000);
   }
 
   function stopBackgroundSync() {
@@ -1148,10 +1198,14 @@ const SyncService = (function () {
     timer = null;
   }
 
-  // On Wi-Fi reconnect, ALWAYS push pending local edits up cleanly —
-  // never overwrite an active offline session with a destructive pull.
+  // On Wi-Fi reconnect or tab/app focus, keep Desktop and Website in sync.
   window.addEventListener('online', () => { isOnline = true; if (AuthService.getUser()) syncInBackground(false); });
   window.addEventListener('offline', () => { isOnline = false; if (AuthService.getUser()) setSyncStatus(SyncQueue.isDirty() ? 'waiting' : 'off'); });
+  window.addEventListener('focus', () => {
+    if (navigator.onLine && AuthService.getUser() && (Date.now() - _lastPullAt >= 10000)) {
+      syncInBackground(true);
+    }
+  });
 
   // ── DELETE ALL CLOUD DATA (separate, far more destructive than a
   // local reset — deletes this account's rows from every business
