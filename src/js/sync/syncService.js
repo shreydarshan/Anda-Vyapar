@@ -62,6 +62,27 @@ const SyncService = (function () {
     return res;
   }
 
+  // Paginated reader: fetches ALL rows across arbitrary dataset sizes
+  // (1,000+ / 10,000+ rows) using deterministic .range(from, to) pages.
+  // Never silently truncates at PostgREST's 1,000-row default limit, and
+  // throws immediately if any page fails so partial reads are never
+  // treated as complete snapshots.
+  async function fetchAllRows(buildQuery, label, pageSize) {
+    const size = pageSize || 1000;
+    const all = [];
+    let from = 0;
+    while (true) {
+      const q = buildQuery();
+      const paged = (q && typeof q.range === 'function') ? q.range(from, from + size - 1) : q;
+      const res = await run(paged, label + ' (page ' + (Math.floor(from / size) + 1) + ')');
+      const rows = (res && Array.isArray(res.data)) ? res.data : [];
+      all.push(...rows);
+      if (!(q && typeof q.range === 'function') || rows.length < size) break;
+      from += size;
+    }
+    return { data: all, error: null };
+  }
+
   // Upserts a (potentially large) row array in fixed-size chunks rather
   // than one giant request — this is the actual mechanism behind
   // removing the old hard 500-record cap: instead of truncating the
@@ -181,11 +202,11 @@ const SyncService = (function () {
     const myGeneration = workspaceGeneration;
     try {
       const [ordRes, udharRes, stockRes, supRes, itemRes] = await Promise.all([
-        run(c.from('orders').select('id').eq('user_id', userId), 'reconcile orders'),
-        run(c.from('udhar_entries').select('id').eq('user_id', userId), 'reconcile udhar_entries'),
-        run(c.from('stock_transactions').select('id').eq('user_id', userId), 'reconcile stock_transactions'),
-        run(c.from('supplier_entries').select('id').eq('user_id', userId), 'reconcile supplier_entries'),
-        run(c.from('order_items').select('id').eq('user_id', userId), 'reconcile order_items')
+        fetchAllRows(() => c.from('orders').select('id').eq('user_id', userId).order('id', { ascending: true }), 'reconcile orders'),
+        fetchAllRows(() => c.from('udhar_entries').select('id').eq('user_id', userId).order('id', { ascending: true }), 'reconcile udhar_entries'),
+        fetchAllRows(() => c.from('stock_transactions').select('id').eq('user_id', userId).order('id', { ascending: true }), 'reconcile stock_transactions'),
+        fetchAllRows(() => c.from('supplier_entries').select('id').eq('user_id', userId).order('id', { ascending: true }), 'reconcile supplier_entries'),
+        fetchAllRows(() => c.from('order_items').select('id').eq('user_id', userId).order('id', { ascending: true }), 'reconcile order_items')
       ]);
       // Same mid-flight safety as pushAll's own checkGen() — an account
       // switch/reset/logout during this read means these results belong
@@ -568,6 +589,9 @@ const SyncService = (function () {
     // and retries it. Redundant, never lossy — same philosophy the
     // batch retry logic above already relies on.
     saveFingerprints(fp);
+    if (typeof SyncQueue !== 'undefined' && typeof SyncQueue.markTombstonesSynced === 'function') {
+      SyncQueue.markTombstonesSynced();
+    }
     return true;
   }
 
@@ -619,11 +643,11 @@ const SyncService = (function () {
     const [bs, rt, ords, udh, stx, sup, se] = await Promise.all([
       run(c.from('business_settings').select('*').eq('user_id', userId).maybeSingle(), 'pull business_settings'),
       run(c.from('rates').select('*').eq('user_id', userId).maybeSingle(), 'pull rates'),
-      run(c.from('orders').select('*').eq('user_id', userId).order('created_at', { ascending: true }), 'pull orders'),
-      run(c.from('udhar_entries').select('*').eq('user_id', userId), 'pull udhar_entries'),
-      run(c.from('stock_transactions').select('*').eq('user_id', userId), 'pull stock_transactions'),
-      run(c.from('suppliers').select('*').eq('user_id', userId), 'pull suppliers'),
-      run(c.from('supplier_entries').select('*').eq('user_id', userId), 'pull supplier_entries')
+      fetchAllRows(() => c.from('orders').select('*').eq('user_id', userId).order('created_at', { ascending: true }).order('id', { ascending: true }), 'pull orders'),
+      fetchAllRows(() => c.from('udhar_entries').select('*').eq('user_id', userId).order('id', { ascending: true }), 'pull udhar_entries'),
+      fetchAllRows(() => c.from('stock_transactions').select('*').eq('user_id', userId).order('id', { ascending: true }), 'pull stock_transactions'),
+      fetchAllRows(() => c.from('suppliers').select('*').eq('user_id', userId).order('id', { ascending: true }), 'pull suppliers'),
+      fetchAllRows(() => c.from('supplier_entries').select('*').eq('user_id', userId).order('id', { ascending: true }), 'pull supplier_entries')
     ]);
     if (workspaceGeneration !== myGen) throw new Error('workspace changed mid-sync — aborted');
 
@@ -633,7 +657,7 @@ const SyncService = (function () {
     const cloudOrders = ords.data || [];
     const orderItemsByOrderId = {};
     if (cloudOrders.length) {
-      const itemsRes = await run(c.from('order_items').select('*').eq('user_id', userId), 'pull order_items');
+      const itemsRes = await fetchAllRows(() => c.from('order_items').select('*').eq('user_id', userId).order('id', { ascending: true }), 'pull order_items');
       (itemsRes.data || []).forEach(it => { (orderItemsByOrderId[it.order_id] = orderItemsByOrderId[it.order_id] || []).push(it); });
     }
     if (workspaceGeneration !== myGen) throw new Error('workspace changed mid-sync — aborted');
@@ -848,8 +872,22 @@ const SyncService = (function () {
     return true;
   }
 
+  function saveSafetySnapshot(tag, dataObj) {
+    try {
+      const snapPayload = dataObj || (typeof buildPayload === 'function' ? buildPayload() : null);
+      if (!snapPayload) return;
+      if (IS_ELECTRON && window.electronAPI && typeof window.electronAPI.saveSnapshot === 'function') {
+        window.electronAPI.saveSnapshot(currentAccountKey, tag, snapPayload).catch(() => {});
+      }
+      if (tag === 'quarantine') {
+        try { localStorage.setItem('av4_quarantine_' + currentAccountKey + '_' + Date.now(), JSON.stringify(snapPayload)); } catch (e) {}
+      }
+    } catch (e) {}
+  }
+
   // Non-destructive pull & merge: NEVER calls resetBusinessState(), NEVER
-  // drops unsynced offline records, and NEVER overwrites device printer settings.
+  // blindly replaces local records with a cloud snapshot, NEVER resurrects
+  // tombstoned deletions, and NEVER overwrites device printer settings.
   async function pullAndMerge() {
     const c = client(); const userId = uid();
     if (!c || !userId) return false;
@@ -858,46 +896,88 @@ const SyncService = (function () {
     const snap = await fetchCloudSnapshot();
     if (!snap) return false;
 
-    if (!isDirty) {
-      applyCloudShopPreservingLocalPrinter(snap.bs);
-      if (snap.rt) { rates.box = snap.rt.box || null; rates.tray = snap.rt.tray || null; rates.piece = snap.rt.piece || null; }
-      orders = snap.orders;
-      counter = snap.counter;
-      udhar = snap.udhar;
-      stock = { eggs: snap.stockEggs };
-      stockLog = snap.stockLog;
-      custLedger = snap.custLedger;
-      partySales = snap.partySales;
-      if (typeof reconcilePartyUdharEntries === 'function') reconcilePartyUdharEntries({ silent: true });
-      const fp = await buildFingerprintsForState(snap.userId, snap.cloudIdByLocalOrderId);
-      saveFingerprints(fp);
-      _lastPullAt = Date.now();
-      if (typeof svQuiet === 'function') svQuiet(); else sv();
-      if (typeof refreshAllWorkspaceUI === 'function') refreshAllWorkspaceUI();
-      return true;
+    const hasTomb = (kind, id) => (typeof SyncQueue !== 'undefined' && typeof SyncQueue.hasTombstone === 'function') ? SyncQueue.hasTombstone(kind, id) : false;
+
+    // Pre-sync safety snapshot before merging any cloud records
+    if (orders.length || partySales.length || Object.keys(udhar).length) {
+      saveSafetySnapshot('pre-sync');
     }
 
-    // Device has unsynced offline edits: keep ALL local edits, rates, shop &
-    // stock intact, and ONLY add missing cloud records additively.
-    const localOrderSigs = new Set(orders.map(o => `${o.ts}|${o.totalAmt}|${o.cname}`));
-    const localOrderIds = new Set(orders.map(o => o.id));
+    // Only adopt cloud shop/rates when clean and local values are unset,
+    // or update non-printer shop fields when clean.
+    if (!isDirty) {
+      applyCloudShopPreservingLocalPrinter(snap.bs);
+      if (snap.rt) {
+        if (snap.rt.box != null) rates.box = snap.rt.box;
+        if (snap.rt.tray != null) rates.tray = snap.rt.tray;
+        if (snap.rt.piece != null) rates.piece = snap.rt.piece;
+      }
+      if (!stockLog.length && snap.stockEggs > 0) {
+        stock = { eggs: snap.stockEggs };
+      }
+    }
+
+    // Unexpected record-loss guard: if cloud returned dramatically fewer
+    // records than local (and local wasn't empty), quarantine the cloud
+    // snapshot for inspection and still NEVER drop local records.
+    if (orders.length >= 20 && snap.orders.length < Math.floor(orders.length * 0.7)) {
+      console.warn('[Sync] Cloud snapshot has fewer orders (' + snap.orders.length + ') than local (' + orders.length + ') — quarantining incoming snapshot.');
+      saveSafetySnapshot('quarantine', snap);
+    }
+
+    // Record-level additive + revision-aware merge for orders
+    const localOrdersBefore = orders.length;
+    const localOrderById = new Map();
+    const localOrderSigs = new Set();
+    orders.forEach(o => {
+      localOrderById.set(o.id, o);
+      localOrderSigs.add(`${o.ts}|${o.totalAmt}|${o.cname}`);
+    });
     let nextId = Math.max(counter, snap.counter, ...orders.map(o => o.id), ...snap.orders.map(o => o.id), 0);
     for (const co of snap.orders) {
+      if (hasTomb('order', co.id)) continue; // never resurrect locally deleted order
       const sig = `${co.ts}|${co.totalAmt}|${co.cname}`;
-      if (localOrderSigs.has(sig)) continue;
+      if (localOrderSigs.has(sig)) {
+        const match = orders.find(o => `${o.ts}|${o.totalAmt}|${o.cname}` === sig);
+        if (match && !isDirty && co.paid && !match.paid) match.paid = true;
+        continue;
+      }
+      const existing = localOrderById.get(co.id);
+      if (existing) {
+        const sameOrder = (existing.cname === co.cname && Math.abs(safeNum(existing.totalAmt) - safeNum(co.totalAmt)) <= 0.01 && existing.isoDate === co.isoDate);
+        if (sameOrder) {
+          if (!isDirty && co.paid && !existing.paid) existing.paid = true;
+          continue;
+        }
+        // Cloud already owns co.id (client_order_id) from another device; re-number
+        // our local colliding order to ++nextId so pushAll() never overwrites co in Supabase.
+        const oldId = existing.id;
+        const newLocalId = ++nextId;
+        existing.id = newLocalId;
+        localOrderById.delete(oldId);
+        localOrderById.set(newLocalId, existing);
+      }
       const mergedOrder = Object.assign({}, co);
-      if (localOrderIds.has(mergedOrder.id)) mergedOrder.id = ++nextId;
-      localOrderIds.add(mergedOrder.id);
+      localOrderById.set(mergedOrder.id, mergedOrder);
+      localOrderSigs.add(sig);
       orders.push(mergedOrder);
+    }
+    if (orders.length < localOrdersBefore) {
+      throw new Error('Refusing merge that reduced local order count');
     }
     orders.sort((a, b) => b.id - a.id);
     counter = Math.max(nextId, orders.reduce((m, o) => Math.max(m, o.id), 0));
 
+    // Record-level merge for partySales (respecting tombstones)
     const psById = new Map();
     partySales.forEach(s => psById.set(s.id, s));
-    snap.partySales.forEach(s => { if (!psById.has(s.id)) psById.set(s.id, s); });
+    snap.partySales.forEach(s => {
+      if (hasTomb('partySale', s.id)) return;
+      if (!psById.has(s.id)) psById.set(s.id, s);
+    });
     partySales = Array.from(psById.values()).sort((a, b) => b.id - a.id);
 
+    // Record-level merge for udhar
     Object.keys(snap.udhar).forEach(name => {
       if (!udhar[name]) { udhar[name] = snap.udhar[name]; return; }
       const entrySigs = new Set(udhar[name].entries.map(e => `${e.ts}|${e.amt}|${e.itemDesc}`));
@@ -913,6 +993,7 @@ const SyncService = (function () {
       udhar[name].total = Math.max(0, +(owed - paid).toFixed(2));
     });
 
+    // Record-level merge for suppliers
     Object.keys(snap.custLedger).forEach(name => {
       if (!custLedger[name]) { custLedger[name] = snap.custLedger[name]; return; }
       const entrySigs = new Set(custLedger[name].entries.map(e => `${e.ts}|${e.amt}|${e.type}|${e.qty}`));
@@ -929,6 +1010,7 @@ const SyncService = (function () {
       });
     });
 
+    // Record-level merge for stockLog
     const logSigs = new Set(stockLog.map(l => `${l.ts}|${l.type}|${l.note}`));
     snap.stockLog.forEach(l => {
       if (!logSigs.has(`${l.ts}|${l.type}|${l.note}`)) stockLog.push(l);
@@ -952,8 +1034,14 @@ const SyncService = (function () {
     try {
       const ok = await syncWithRetry(2, !!pullFirst);
       if (ok) {
-        SyncQueue.clearIfUnchangedSince(dirtyVersionAtStart);
-        setSyncStatus('on');
+        const cleared = SyncQueue.clearIfUnchangedSince(dirtyVersionAtStart);
+        if (cleared) {
+          SyncQueue.recordVerifiedSync();
+          if (IS_ELECTRON && window.electronAPI && typeof window.electronAPI.ackOutbox === 'function') {
+            window.electronAPI.ackOutbox(currentAccountKey).catch(() => {});
+          }
+        }
+        setSyncStatus(cleared ? 'on' : 'waiting');
       } else if (!navigator.onLine || isOfflineError(_lastSyncErr)) {
         setSyncStatus(SyncQueue.isDirty() ? 'waiting' : 'off');
       } else {
@@ -980,8 +1068,14 @@ const SyncService = (function () {
       _lastPullAt = 0;
       const ok = await syncWithRetry(4, true);
       if (ok) {
-        SyncQueue.clearIfUnchangedSince(dirtyVersionAtStart);
-        setSyncStatus('on');
+        const cleared = SyncQueue.clearIfUnchangedSince(dirtyVersionAtStart);
+        if (cleared) {
+          SyncQueue.recordVerifiedSync();
+          if (IS_ELECTRON && window.electronAPI && typeof window.electronAPI.ackOutbox === 'function') {
+            window.electronAPI.ackOutbox(currentAccountKey).catch(() => {});
+          }
+        }
+        setSyncStatus(cleared ? 'on' : 'waiting');
         toast(lang === 'hi' ? 'क्लाउड सिंक पूरा हुआ' : 'Cloud sync complete', 'ts');
       } else if (!navigator.onLine || isOfflineError(_lastSyncErr)) {
         setSyncStatus(SyncQueue.isDirty() ? 'waiting' : 'off');

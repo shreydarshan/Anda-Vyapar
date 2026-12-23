@@ -13,6 +13,15 @@ const fsp = fs.promises;
 const os = require('os');
 const { Worker } = require('worker_threads');
 const { execFile } = require('child_process');
+const sqliteStore = require('./sqliteStore');
+
+// ── SINGLE APPLICATION INSTANCE LOCK ──────────────────────────────────
+// Must run before any storage/backup initialization so two processes can
+// never concurrently write to the same account data.json or .bak file.
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+}
 
 // Windows-only renderer freeze workaround.
 if (process.platform === 'win32') {
@@ -175,7 +184,25 @@ function doDailyBackup() {
       `data-backup-${today}.json`
     );
 
+    const destDb = path.join(acctBackupDir, `db-backup-${today}.db`);
+    const dbFile = path.join(ACCOUNTS_DIR, accountKey, 'anda.db');
+    if (fs.existsSync(dbFile) && !fs.existsSync(destDb)) {
+      sqliteStore.backupDatabase(ACCOUNTS_DIR, accountKey, destDb).then(() => {
+        const dbFiles = fs.readdirSync(acctBackupDir).filter(f => f.startsWith('db-backup-')).sort();
+        while (dbFiles.length > 30) {
+          try { fs.unlinkSync(path.join(acctBackupDir, dbFiles.shift())); } catch (e) {}
+        }
+      }).catch(() => {});
+    }
+
     if (!fs.existsSync(dest)) {
+      try {
+        const raw = fs.readFileSync(dataFile, 'utf8');
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object') return;
+      } catch (e) {
+        return; // Never overwrite/create a daily backup from a corrupt file
+      }
       fs.copyFileSync(dataFile, dest);
 
       const files = fs.readdirSync(acctBackupDir)
@@ -193,7 +220,10 @@ function doDailyBackup() {
   });
 }
 
-// ── IPC HANDLERS ──────────────────────────────────────────────────────
+function validateLoadedPayload(obj) {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
+  return ('orders' in obj) || ('rates' in obj) || ('udhar' in obj) || ('shop' in obj) || ('stock' in obj) || ('partySales' in obj) || ('custLedger' in obj);
+}
 
 // Public runtime configuration.
 ipcMain.handle('av-config', () => ({
@@ -202,34 +232,58 @@ ipcMain.handle('av-config', () => ({
     ENV.SUPABASE_PUBLISHABLE_KEY || ''
 }));
 
-// Load account data.
+// Load account data from transactional SQLite (with automatic non-destructive
+// JSON-to-SQLite migration on first launch, and .db backup / JSON recovery on corruption).
 ipcMain.handle('av-load', async (event, accountKey) => {
+  const acctKey = sanitizeAccountKey(accountKey);
+  const file = dataFileFor(acctKey);
+  const acctBackupDir = path.join(BACKUP_DIR, acctKey);
+
   try {
-    const file = dataFileFor(accountKey);
-
-    if (fs.existsSync(file)) {
-      const raw = await fsp.readFile(file, 'utf8');
-
-      return {
-        ok: true,
-        data: JSON.parse(raw),
-        folder: path.dirname(file)
-      };
-    }
-
+    const res = sqliteStore.loadWorkspace(ACCOUNTS_DIR, BACKUP_DIR, acctKey);
     return {
       ok: true,
-      data: null,
+      data: res.data,
+      migration: res.migration,
       folder: path.dirname(file)
     };
-  } catch (e) {
-    return { ok: false, error: e.message };
+  } catch (dbErr) {
+    console.error('[Anda Vyapar] SQLite load/integrity failed for', acctKey, dbErr.message);
+    sqliteStore.closeDb(acctKey);
+    // Preserve damaged DB + WAL/SHM files before attempting recovery
+    const dbFile = sqliteStore.dbPathFor(ACCOUNTS_DIR, acctKey);
+    const stamp = Date.now();
+    for (const ext of ['', '-wal', '-shm']) {
+      const p = dbFile + ext;
+      if (fs.existsSync(p)) {
+        try { fs.renameSync(p, p + '.corrupt-' + stamp); } catch (e) {}
+      }
+    }
+    // Try newest verified SQLite backup first
+    try {
+      if (fs.existsSync(acctBackupDir)) {
+        const dbBaks = fs.readdirSync(acctBackupDir).filter(f => f.startsWith('db-backup-') && f.endsWith('.db')).sort().reverse();
+        for (const b of dbBaks) {
+          try {
+            fs.copyFileSync(path.join(acctBackupDir, b), dbFile);
+            const recovered = sqliteStore.loadWorkspace(ACCOUNTS_DIR, BACKUP_DIR, acctKey);
+            return { ok: true, data: recovered.data, recoveredFrom: 'sqlite-backup:' + b, folder: path.dirname(file) };
+          } catch (e) {
+            sqliteStore.closeDb(acctKey);
+            try { if (fs.existsSync(dbFile)) fs.unlinkSync(dbFile); } catch (_) {}
+          }
+        }
+      }
+    } catch (e) {}
+    return { ok: false, error: dbErr.message };
   }
 });
 
+const _activeSavePromises = new Set();
+
 // Save account data using a worker thread.
 function saveViaWorker(filePath, payload) {
-  return new Promise((resolve, reject) => {
+  const p = new Promise((resolve, reject) => {
     let settled = false;
 
     const worker = new Worker(
@@ -272,23 +326,68 @@ function saveViaWorker(filePath, payload) {
       reject(err);
     });
   });
+  _activeSavePromises.add(p);
+  p.finally(() => _activeSavePromises.delete(p));
+  return p;
 }
 
 ipcMain.handle(
   'av-save',
-  async (event, payload, accountKey) => {
+  async (event, payload, accountKey, opts) => {
     try {
-      await saveViaWorker(
-        dataFileFor(accountKey),
-        payload
-      );
-
-      return { ok: true };
+      return sqliteStore.saveWorkspaceAtomic(ACCOUNTS_DIR, accountKey, payload, opts || {});
     } catch (e) {
       return { ok: false, error: e.message };
     }
   }
 );
+
+ipcMain.handle('av-tombstone', (event, accountKey, entityType, entityId) => {
+  try {
+    sqliteStore.addTombstone(ACCOUNTS_DIR, accountKey, entityType, entityId);
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+});
+
+ipcMain.handle('av-tombstones-synced', (event, accountKey) => {
+  try {
+    sqliteStore.markTombstonesSynced(ACCOUNTS_DIR, accountKey);
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+});
+
+ipcMain.handle('av-outbox-ack', (event, accountKey) => {
+  try {
+    return sqliteStore.ackOutbox(ACCOUNTS_DIR, accountKey);
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+});
+
+ipcMain.handle('av-save-snapshot', async (event, accountKey, tag, payload) => {
+  try {
+    if (!payload || typeof payload !== 'object') return { ok: false, error: 'Invalid snapshot payload' };
+    const acctKey = sanitizeAccountKey(accountKey);
+    const snapDir = path.join(BACKUP_DIR, acctKey, 'snapshots');
+    if (!fs.existsSync(snapDir)) fs.mkdirSync(snapDir, { recursive: true });
+    const safeTag = String(tag || 'snap').replace(/[^a-zA-Z0-9_-]/g, '');
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const dest = path.join(snapDir, `${safeTag}-${stamp}.json`);
+    await fsp.writeFile(dest, JSON.stringify(payload, null, 2), 'utf8');
+    // Retain up to 60 rolling snapshots per account
+    const files = fs.readdirSync(snapDir).filter(f => f.endsWith('.json')).sort();
+    while (files.length > 60) {
+      try { fs.unlinkSync(path.join(snapDir, files.shift())); } catch (e) {}
+    }
+    return { ok: true, filePath: dest };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+});
 
 // Get the account data folder.
 ipcMain.handle(
@@ -622,13 +721,22 @@ function createWindow() {
 
     const win = mainWindow;
 
-    const proceed = () => {
+    const proceed = async () => {
       if (flushDone) return;
       flushDone = true;
 
       if (flushTimeout) {
         clearTimeout(flushTimeout);
         flushTimeout = null;
+      }
+
+      if (_activeSavePromises.size > 0) {
+        try {
+          await Promise.race([
+            Promise.allSettled(Array.from(_activeSavePromises)),
+            new Promise(r => setTimeout(r, 4000))
+          ]);
+        } catch (e) {}
       }
 
       if (_sharedPrintWin && !_sharedPrintWin.isDestroyed()) {
@@ -646,7 +754,7 @@ function createWindow() {
     }
 
     // Safety net if the renderer does not acknowledge the flush.
-    flushTimeout = setTimeout(proceed, 1500);
+    flushTimeout = setTimeout(proceed, 6000);
   });
 
   mainWindow.on('closed', () => {
@@ -662,8 +770,20 @@ function createWindow() {
 }
 // ── APP LIFECYCLE ─────────────────────────────────────────────────────
 
+// Focus existing window if a second instance is launched.
+app.on('second-instance', () => {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  }
+});
+
 // Build the native macOS menu.
 app.whenReady().then(() => {
+  if (!gotSingleInstanceLock) return;
+  // Also run daily backup periodically while app stays open across days.
+  setInterval(() => { try { doDailyBackup(); } catch (e) {} }, 60 * 60 * 1000);
   if (process.platform === 'darwin') {
     const menu = Menu.buildFromTemplate([
       {
@@ -739,7 +859,11 @@ app.on('activate', () => {
   }
 });
 
-// Ensure the app's quitting state is tracked.
+// Ensure the app's quitting state is tracked and SQLite WAL is closed cleanly.
 app.on('before-quit', () => {
   isQuitting = true;
+});
+
+app.on('will-quit', () => {
+  try { sqliteStore.closeAllDbs(); } catch (e) {}
 });

@@ -368,10 +368,20 @@ function placeOrder() {
         udhar[cn].total += udharPortion;
         updUdharCount(); refreshUdharDatalist();
       }
+      // Durable local commit (data + sync_outbox) BEFORE confirming or printing.
+      if (typeof svNow === 'function') {
+        const saveRes = await svNow({ opType: 'create', entityType: 'order', entityId: counter });
+        if (saveRes && saveRes.ok === false) {
+          toast((lang === 'hi' ? 'लोकल सेव विफल — प्रिंट रद्द: ' : 'Local save failed — order not confirmed: ') + (saveRes.error || ''), 'te');
+          return;
+        }
+      } else {
+        sv();
+      }
       clearDraft(); renderHist();
-      svSync(); // local save always first, cloud sync happens in background
       curSlipOrder = o;
       toast((lang === 'hi' ? 'ऑर्डर दिया गया #' : 'Order placed #') + counter, 'ts');
+      if (typeof SyncService !== 'undefined') SyncService.syncInBackground();
 
       // Save is already durable at this point. Dispatch printing immediately
       // without blocking the billing form so the next order can start right away.

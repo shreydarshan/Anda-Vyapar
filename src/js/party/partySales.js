@@ -392,12 +392,21 @@ async function addPartySale() {
     const pvEl = document.getElementById('ps-preview'); if (pvEl) pvEl.textContent = '₹ —';
     const detEl = document.getElementById('ps-preview-detail'); if (detEl) detEl.textContent = '';
 
+    if (typeof svNow === 'function') {
+      const saveRes = await svNow({ opType: 'create', entityType: 'party_sale', entityId: sale.id });
+      if (saveRes && saveRes.ok === false) {
+        toast((lang === 'hi' ? 'लोकल सेव विफल: ' : 'Local save failed: ') + (saveRes.error || ''), 'te');
+        return;
+      }
+    } else {
+      sv();
+    }
     refreshPartyDatalist();
     renderPartySales();
     renderStock();
     renderStockLog();
     renderReport();
-    svSync();
+    if (typeof SyncService !== 'undefined') SyncService.syncInBackground();
     toast((lang === 'hi' ? 'पार्टी बिक्री दर्ज, स्टॉक घटा — ' : 'Party sale recorded, stock updated — ') + bdStr(c.eggs), 'ts');
 
     if (typeof handlePartySalePrinting === 'function') {
@@ -718,6 +727,7 @@ async function delPartySale(id) {
   if (!(await showConfirm(msg))) return;
 
   partySales.splice(idx, 1);
+  if (typeof SyncQueue !== 'undefined' && typeof SyncQueue.addTombstone === 'function') SyncQueue.addTombstone('partySale', s.id);
   removePartyUdharEntry(s.id, s.partyName);
   if (typeof updUdharCount === 'function') updUdharCount();
   if (typeof refreshUdharDatalist === 'function') refreshUdharDatalist();

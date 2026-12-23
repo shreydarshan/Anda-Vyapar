@@ -108,7 +108,7 @@ async function _applyImportedBackupData(data) {
   try { localStorage.setItem('av4_backup_pre_jsonimport_' + Date.now(), JSON.stringify(buildPayload())); } catch (e) {}
 
   applyPayload(data); // runs orders/partySales/udhar/custLedger/stock through sanitizers
-  if (typeof svQuiet === 'function') svQuiet(); else sv();
+  if (typeof svQuiet === 'function') svQuiet({ allowShrink: true }); else sv();
   if (typeof SyncQueue !== 'undefined') SyncQueue.markDirty('import');
   if (typeof refreshAllWorkspaceUI === 'function') {
     refreshAllWorkspaceUI();
@@ -123,6 +123,65 @@ async function _applyImportedBackupData(data) {
   toast(lang === 'hi' ? 'डेटा सफलतापूर्वक आयात हुआ!' : 'Backup imported successfully!', 'ts');
   if (typeof SyncService !== 'undefined') SyncService.manualSync();
   return true;
+}
+
+// Record-level additive backup recovery: recovers missing orders, partySales,
+// udhar, suppliers, and stockLog from a backup WITHOUT duplicating existing
+// records and WITHOUT overwriting newer local entries.
+function recoverFromBackupAdditive(data) {
+  const check = validateBackupPayload(data);
+  if (!check.valid) return { ok: false, error: check.error };
+  let addedOrders = 0, addedParty = 0, addedStockLog = 0;
+
+  if (Array.isArray(data.orders)) {
+    const cleanOrders = sanitizeOrders(data.orders);
+    const byId = new Map(orders.map(o => [o.id, o]));
+    const sigs = new Set(orders.map(o => `${o.ts}|${o.totalAmt}|${o.cname}`));
+    let nextId = Math.max(counter, ...orders.map(o => o.id), ...cleanOrders.map(o => o.id), 0);
+    for (const o of cleanOrders) {
+      const sig = `${o.ts}|${o.totalAmt}|${o.cname}`;
+      if (byId.has(o.id) || sigs.has(sig)) continue;
+      const copy = Object.assign({}, o);
+      if (byId.has(copy.id)) copy.id = ++nextId;
+      byId.set(copy.id, copy);
+      sigs.add(sig);
+      orders.push(copy);
+      addedOrders++;
+    }
+    orders.sort((a, b) => b.id - a.id);
+    counter = Math.max(nextId, orders.reduce((m, o) => Math.max(m, o.id), 0));
+  }
+
+  if (Array.isArray(data.partySales)) {
+    const cleanPs = sanitizePartySales(data.partySales);
+    const psIds = new Set(partySales.map(s => s.id));
+    for (const s of cleanPs) {
+      if (!psIds.has(s.id)) {
+        psIds.add(s.id);
+        partySales.push(s);
+        addedParty++;
+      }
+    }
+    partySales.sort((a, b) => b.id - a.id);
+  }
+
+  if (Array.isArray(data.stockLog)) {
+    const logSigs = new Set(stockLog.map(l => `${l.ts}|${l.type}|${l.note}`));
+    for (const l of data.stockLog) {
+      const sig = `${l.ts}|${l.type}|${l.note}`;
+      if (!logSigs.has(sig)) {
+        logSigs.add(sig);
+        stockLog.push(l);
+        addedStockLog++;
+      }
+    }
+  }
+
+  if (typeof reconcilePartyUdharEntries === 'function') reconcilePartyUdharEntries({ silent: true });
+  if (typeof svQuiet === 'function') svQuiet(); else sv();
+  if (typeof SyncQueue !== 'undefined') SyncQueue.markDirty();
+  if (typeof refreshAllWorkspaceUI === 'function') refreshAllWorkspaceUI();
+  return { ok: true, addedOrders, addedParty, addedStockLog };
 }
 
 async function doElectronImport() {
@@ -174,7 +233,7 @@ async function resetLocalWorkspace() {
   try { localStorage.setItem('av4_backup_pre_reset_' + Date.now(), JSON.stringify(buildPayload())); } catch (e) {}
 
   resetBusinessState();
-  if (typeof svQuiet === 'function') svQuiet(); else sv();
+  if (typeof svQuiet === 'function') svQuiet({ isReset: true }); else sv();
   // sv() marks the sync queue dirty (correct for a normal business
   // change), but a local-only reset must NEVER reach the cloud — the
   // confirmation dialog above explicitly promises "Cloud data is not
@@ -241,7 +300,7 @@ async function confirmDeleteCloudAccountData() {
               // better to have a stale local copy you can retry from than to lose it too.
     }
     resetBusinessState();
-    if (typeof svQuiet === 'function') svQuiet(); else sv();
+    if (typeof svQuiet === 'function') svQuiet({ isReset: true }); else sv();
     if (typeof SyncQueue !== 'undefined') SyncQueue.clear();
     try { localStorage.removeItem('av4_sync_fp_' + (typeof currentAccountKey !== 'undefined' ? currentAccountKey : 'guest')); } catch (e) {}
     if (typeof refreshAllWorkspaceUI === 'function') {

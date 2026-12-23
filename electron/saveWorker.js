@@ -48,22 +48,52 @@ const path = require('path');
 
 const filePath = workerData.filePath;
 const dir = path.dirname(filePath);
-// Computed once, outside the try block, so the catch handler's cleanup
-// always refers to the SAME temp path the try block actually used —
-// recomputing it with a fresh Date.now() in catch would silently miss
-// the real leftover file.
 const tmpPath = path.join(dir, '.tmp-' + path.basename(filePath) + '-' + process.pid + '-' + Date.now());
 const bakPath = filePath + '.bak';
 
-try {
-  const json = JSON.stringify(workerData.payload, null, 2);
-  fs.writeFileSync(tmpPath, json, 'utf8');
+function hasBusinessRecords(obj) {
+  if (!obj || typeof obj !== 'object') return false;
+  return (Array.isArray(obj.orders) && obj.orders.length > 0) ||
+    (Array.isArray(obj.partySales) && obj.partySales.length > 0) ||
+    (obj.udhar && Object.keys(obj.udhar).length > 0) ||
+    (obj.custLedger && Object.keys(obj.custLedger).length > 0) ||
+    (obj.stock && Number(obj.stock.eggs) > 0);
+}
 
-  // Best-effort previous-version snapshot — never let this fail the
-  // actual save (e.g. first-ever save for this account, no prior file).
+try {
+  if (!workerData.payload || typeof workerData.payload !== 'object') {
+    throw new Error('Refusing to persist invalid non-object payload');
+  }
+  const json = JSON.stringify(workerData.payload, null, 2);
+  const fd = fs.openSync(tmpPath, 'w', 0o600);
   try {
-    if (fs.existsSync(filePath)) fs.copyFileSync(filePath, bakPath);
-  } catch (bakErr) { /* non-fatal — see comment above */ }
+    fs.writeFileSync(fd, json, 'utf8');
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+
+  // Best-effort previous-version snapshot — never overwrite a good .bak
+  // with an empty/corrupted file, and preserve an emergency snapshot if
+  // record counts drop unexpectedly.
+  try {
+    if (fs.existsSync(filePath)) {
+      const prevRaw = fs.readFileSync(filePath, 'utf8');
+      const prevObj = JSON.parse(prevRaw);
+      const prevValid = prevObj && typeof prevObj === 'object';
+      if (prevValid) {
+        const prevOrders = Array.isArray(prevObj.orders) ? prevObj.orders.length : 0;
+        const nextOrders = Array.isArray(workerData.payload.orders) ? workerData.payload.orders.length : 0;
+        if (prevOrders >= 10 && nextOrders < Math.floor(prevOrders * 0.7)) {
+          const snapPath = path.join(dir, 'pre-shrink-' + Date.now() + '.json');
+          fs.copyFileSync(filePath, snapPath);
+        }
+        if (hasBusinessRecords(prevObj) || !hasBusinessRecords(workerData.payload)) {
+          fs.copyFileSync(filePath, bakPath);
+        }
+      }
+    }
+  } catch (bakErr) { /* non-fatal — never block the real save */ }
 
   fs.renameSync(tmpPath, filePath); // atomic swap — no partially-written data.json is ever observable
   parentPort.postMessage({ ok: true });

@@ -75,13 +75,15 @@ async function deleteOrder(id){
     if(u){
       const entry=u.entries.find(e=>e.orderId===o.id);
       if(entry){
+        const decAmt = o.udharAmt != null ? safeNum(o.udharAmt) : safeNum(o.totalAmt);
         u.entries=u.entries.filter(e=>e!==entry);
-        u.total=Math.max(0,+(u.total-safeNum(o.totalAmt)).toFixed(2));
+        u.total=Math.max(0,+(u.total-decAmt).toFixed(2));
         if(!u.entries.length&&!(u.settlements||[]).length) delete udhar[o.cname];
         updUdharCount();if(typeof refreshUdharDatalist==='function')refreshUdharDatalist();renderUdhar();
       }
     }
   }
+  if(typeof SyncQueue!=='undefined'&&typeof SyncQueue.addTombstone==='function') SyncQueue.addTombstone('order', o.id);
   document.getElementById('order-count').textContent=orders.length;
   renderStock();renderStockLog();
   renderHist();svSync();toast(lang==='hi'?'ऑर्डर हटाया, स्टॉक वापस जोड़ा':'Order deleted, stock restored');

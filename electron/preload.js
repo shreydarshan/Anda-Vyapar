@@ -13,8 +13,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Load all data from hard drive (account-scoped: 'guest' or a user id)
   loadData:   (accountKey) => ipcRenderer.invoke('av-load', accountKey),
 
-  // Save all data to hard drive (called automatically on every change)
-  saveData:   (data, accountKey) => ipcRenderer.invoke('av-save', data, accountKey),
+  // Save all data atomically to SQLite (called automatically on every change)
+  saveData:   (data, accountKey, opts) => ipcRenderer.invoke('av-save', data, accountKey, opts),
+
+  // Durable unexpiring deletion tombstones & outbox acknowledgement in SQLite
+  addTombstone:         (accountKey, kind, id) => ipcRenderer.invoke('av-tombstone', accountKey, kind, id),
+  markTombstonesSynced: (accountKey)           => ipcRenderer.invoke('av-tombstones-synced', accountKey),
+  ackOutbox:            (accountKey)           => ipcRenderer.invoke('av-outbox-ack', accountKey),
 
   // Get the data folder path (shown in Settings)
   getFolder:  (accountKey) => ipcRenderer.invoke('av-folder', accountKey),
@@ -34,6 +39,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Print a receipt natively via the selected thermal printer, or via
   // the OS print dialog if showDialog is true.
   printReceipt: (html, printerName, showDialog) => ipcRenderer.invoke('av-print-receipt', html, printerName, showDialog),
+
+  // Save a named recovery/pre-sync/quarantine snapshot on disk
+  saveSnapshot: (accountKey, tag, payload) => ipcRenderer.invoke('av-save-snapshot', accountKey, tag, payload),
 
   // Flag so index.html knows it's running in Electron
   isElectron: true,

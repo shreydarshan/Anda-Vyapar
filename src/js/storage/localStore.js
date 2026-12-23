@@ -114,6 +114,7 @@ function _reportSaveOutcome(res) {
   if (res && res.ok === false) {
     _consecutiveSaveFailures++;
     console.error('[Anda Vyapar] Local save failed:', res.error, '(consecutive failures:', _consecutiveSaveFailures + ')');
+    if (typeof setSyncStatus === 'function') setSyncStatus('local_error');
     if (typeof toast === 'function') {
       const msg = _consecutiveSaveFailures >= 3
         ? (lang === 'hi'
@@ -130,19 +131,19 @@ function _reportSaveOutcome(res) {
   return res;
 }
 function _delay(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
-async function _saveWithRetry(payload, key, attempt) {
+async function _saveWithRetry(payload, key, attempt, opts) {
   attempt = attempt || 0;
-  const res = await Promise.resolve(window.electronAPI.saveData(payload, key));
+  const res = await Promise.resolve(window.electronAPI.saveData(payload, key, opts));
   if (res && res.ok === false && attempt < 2) {
     await _delay(1500 * (attempt + 1)); // 1.5s, then 3s — enough for a transient AV scan/file lock to clear
-    return _saveWithRetry(payload, key, attempt + 1);
+    return _saveWithRetry(payload, key, attempt + 1, opts);
   }
   return res;
 }
-function _writeNow(key, payload) {
+function _writeNow(key, payload, opts) {
   const doWrite = () => {
     if (IS_ELECTRON) {
-      return _saveWithRetry(payload, key).then(_reportSaveOutcome);
+      return _saveWithRetry(payload, key, 0, opts).then(_reportSaveOutcome);
     } else if (IS_PYTHON_APP) {
       return fetch('/api/save', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })
         .then(r => r.ok ? { ok: true } : { ok: false, error: 'HTTP ' + r.status })
@@ -164,7 +165,7 @@ function _writeNow(key, payload) {
 // app window closes — the two moments where "the write just hasn't
 // happened yet" would otherwise lose or misdirect data.
 function flushPendingSave() {
-  if (!_savePending) return Promise.resolve();
+  if (!_savePending) return Promise.resolve(_writeInFlight);
   if (_saveTimer) { clearTimeout(_saveTimer); _saveTimer = null; }
   const key = _pendingKey;
   _savePending = false;
@@ -188,16 +189,36 @@ function _writeLocalStorage() {
   } catch (e) {}
 }
 
-function svQuiet() {
+function svQuiet(opts) {
+  const mergedOpts = Object.assign({ skipOutbox: true }, opts || {});
   if (IS_ELECTRON || IS_PYTHON_APP) {
     _pendingKey = currentAccountKey;
     if (_saveTimer) { clearTimeout(_saveTimer); _saveTimer = null; }
     _savePending = false;
     _pendingKey = null;
-    if (currentAccountKey) _writeNow(currentAccountKey, buildPayload());
+    if (currentAccountKey) return _writeNow(currentAccountKey, buildPayload(), mergedOpts);
+    return Promise.resolve({ ok: true });
   } else {
     _writeLocalStorage();
+    return Promise.resolve({ ok: true });
   }
+}
+
+// Durable immediate save: commits business data + sync_outbox atomically
+// to SQLite BEFORE resolving, so callers never confirm/print until durable.
+async function svNow(opts) {
+  if (typeof SyncQueue !== 'undefined') SyncQueue.markDirty();
+  if (IS_ELECTRON || IS_PYTHON_APP) {
+    if (_saveTimer) { clearTimeout(_saveTimer); _saveTimer = null; }
+    _savePending = false;
+    _pendingKey = null;
+    if (currentAccountKey) {
+      return await _writeNow(currentAccountKey, buildPayload(), opts || {});
+    }
+    return { ok: true };
+  }
+  _writeLocalStorage();
+  return { ok: true };
 }
 
 function sv() {
@@ -227,7 +248,18 @@ async function ld() {
   if (IS_ELECTRON) {
     try {
       const res = await window.electronAPI.loadData(currentAccountKey);
-      if (res.ok && res.data) { applyPayload(res.data); return true; }
+      if (res.ok && res.data) {
+        applyPayload(res.data);
+        if (typeof SyncQueue !== 'undefined' && typeof SyncQueue.hydrateFromDb === 'function') {
+          SyncQueue.hydrateFromDb(res.data._pendingOutboxCount, res.data._lastVerifiedSyncAt);
+        }
+        if (res.recoveredFrom && typeof toast === 'function') {
+          toast(lang === 'hi'
+            ? 'डेटा बैकअप से सुरक्षित रूप से रिकवर हुआ (' + res.recoveredFrom + ')'
+            : 'Recovered local data safely from ' + res.recoveredFrom, 'ti');
+        }
+        return true;
+      }
       resetBusinessState(); return false;
     } catch (e) { console.error('Electron load:', e); resetBusinessState(); return false; }
   } else if (IS_PYTHON_APP) {
