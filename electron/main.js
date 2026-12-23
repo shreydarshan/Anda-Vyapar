@@ -14,6 +14,7 @@ const os = require('os');
 const { Worker } = require('worker_threads');
 const { execFile } = require('child_process');
 const sqliteStore = require('./sqliteStore');
+const printerSpooler = require('./printerSpooler');
 
 // ── SINGLE APPLICATION INSTANCE LOCK ──────────────────────────────────
 // Must run before any storage/backup initialization so two processes can
@@ -491,36 +492,20 @@ ipcMain.handle('av-get-printers', async () => {
   }
 });
 
-// Clear errored / stuck OS print-spooler jobs so one power-fluctuation
-// failure never blocks all subsequent slips.
-function clearStuckPrintJobs(printerName) {
-  return new Promise(resolve => {
-    try {
-      if (process.platform === 'win32') {
-        const ps = [
-          '$p = $env:AV_PRINTER_NAME;',
-          '$jobs = if ($p) { Get-PrintJob -PrinterName $p -ErrorAction SilentlyContinue } else { Get-Printer -ErrorAction SilentlyContinue | ForEach-Object { Get-PrintJob -PrinterName $_.Name -ErrorAction SilentlyContinue } };',
-          "$jobs | Where-Object { $_.JobStatus -match 'Error|Offline|Blocked|PaperOut|Paused|Deleting|Restart' -or $_.SubmittedTime -lt (Get-Date).AddSeconds(-12) } | Remove-PrintJob -Confirm:$false -ErrorAction SilentlyContinue"
-        ].join(' ');
-        execFile(
-          'powershell.exe',
-          ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', ps],
-          {
-            windowsHide: true,
-            timeout: 3000,
-            env: Object.assign({}, process.env, { AV_PRINTER_NAME: printerName || '' })
-          },
-          () => resolve()
-        );
-        return;
+// Check physical printer readiness (and clear any leftover Anda Vyapar
+// stuck spooler jobs without touching other applications' queues).
+ipcMain.handle('av-check-printer-ready', async (event, printerName) => {
+  try {
+    return await printerSpooler.preparePrinterForPrint(printerName, {
+      getPrinters: async () => {
+        if (!mainWindow || mainWindow.isDestroyed()) return [];
+        return await mainWindow.webContents.getPrintersAsync();
       }
-      const args = printerName ? ['-a', printerName] : ['-a'];
-      execFile('cancel', args, { timeout: 2000 }, () => resolve());
-    } catch (e) {
-      resolve();
-    }
-  });
-}
+    });
+  } catch (e) {
+    return { ready: false, reason: e.message || 'Printer check failed', code: 'error' };
+  }
+});
 
 // Persistent pre-warmed hidden print window for instant receipt printing.
 let _sharedPrintWin = null;
@@ -636,25 +621,62 @@ function runSinglePrintAttempt(html, printerName, showDialog) {
 }
 
 // Render receipt HTML in the pre-warmed hidden window and print it.
-// If a print fails or times out (e.g. power fluctuation), automatically
-// clears errored OS spooler jobs and retries once so subsequent slips
-// never get jammed behind a failed job.
+// Strict zero-backlog policy:
+// - Verifies physical printer readiness BEFORE submitting any job.
+// - Never queues or automatically retries failed/skipped prints.
+// - Verifies Windows spooler handoff after printing; if interrupted or
+//   stalled, cancels ONLY Anda Vyapar's affected job so subsequent
+//   receipts are never blocked.
 ipcMain.handle(
   'av-print-receipt',
   (event, html, printerName, showDialog) => {
     const task = _printQueue.then(async () => {
-      const first = await runSinglePrintAttempt(html, printerName, showDialog);
-      if (first.ok || first.cancelled) return first;
-
-      await clearStuckPrintJobs(printerName);
-      if (showDialog) return first;
-
-      // Retry once after clearing any stuck/errored spooler documents.
-      const retry = await runSinglePrintAttempt(html, printerName, showDialog);
-      if (!retry.ok && !retry.cancelled) {
-        await clearStuckPrintJobs(printerName);
+      if (showDialog) {
+        const res = await runSinglePrintAttempt(html, printerName, true);
+        if (res.ok || res.cancelled) return { ok: !!res.ok, cancelled: !!res.cancelled, verified: false };
+        return { ok: false, interrupted: true, error: res.error || 'Printing interrupted' };
       }
-      return retry;
+
+      const prep = await printerSpooler.preparePrinterForPrint(printerName, {
+        getPrinters: async () => {
+          if (!mainWindow || mainWindow.isDestroyed()) return [];
+          return await mainWindow.webContents.getPrintersAsync();
+        }
+      });
+      if (!prep || !prep.ready) {
+        return {
+          ok: false,
+          unavailable: true,
+          error: (prep && prep.reason) || 'Printer unavailable'
+        };
+      }
+
+      const targetName = prep.printerName || printerName;
+      const attempt = await runSinglePrintAttempt(html, targetName, false);
+      if (attempt.cancelled) return attempt;
+      if (!attempt.ok) {
+        await printerSpooler.cancelAppJobs(targetName);
+        return {
+          ok: false,
+          interrupted: true,
+          timedOut: !!attempt.timedOut,
+          error: attempt.error || 'Printing interrupted'
+        };
+      }
+
+      const verify = await printerSpooler.verifyAndCleanupAfterPrint(targetName);
+      if (!verify.ok) {
+        return {
+          ok: false,
+          interrupted: true,
+          error: verify.error || 'Printing interrupted'
+        };
+      }
+      return {
+        ok: true,
+        verified: !!verify.verified,
+        sentToPrinter: !!verify.sentToPrinter
+      };
     });
     _printQueue = task.catch(() => {});
     return task;

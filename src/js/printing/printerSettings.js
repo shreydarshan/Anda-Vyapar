@@ -93,24 +93,24 @@ const PrinterSettings = (function () {
     doPrint(wrapReceiptHtml(body, layout, 'Printer Test'));
   }
 
-  // Printer READY (pre-check only — see doPrint()'s comment for why the
-  // real print callback is the actual source of truth): Electron is
-  // available, at least one printer is installed, and if a specific
-  // printer was selected, Windows still reports it present. Where the
-  // OS exposes a status code (Windows), a non-idle/error status is
-  // treated as not ready rather than guessing.
+  // Physical readiness check: delegates to the OS spooler/PnP guard on Electron
+  // so powered-off, USB-disconnected, paper-out, or errored printers are
+  // detected BEFORE any print job is submitted.
   async function isReady() {
-    if (!IS_ELECTRON || !window.electronAPI || !window.electronAPI.getPrinters) return false;
+    if (!IS_ELECTRON || !window.electronAPI) return false;
     try {
+      if (typeof window.electronAPI.checkPrinterReady === 'function') {
+        const res = await window.electronAPI.checkPrinterReady(shop.selectedPrinter || undefined);
+        return !!(res && res.ready);
+      }
+      if (!window.electronAPI.getPrinters) return false;
       const printers = await window.electronAPI.getPrinters();
       if (!printers.length) return false;
       const target = shop.selectedPrinter
         ? printers.find(p => p.name === shop.selectedPrinter)
         : printers.find(p => p.isDefault) || printers[0];
       if (!target) return false;
-      // Do not hard-block on target.status !== 0: after a power fluctuation,
-      // Windows leaves status non-zero while an errored job sits in the spooler,
-      // and av-print-receipt clears stuck/errored jobs automatically.
+      if (typeof target.status === 'number' && target.status !== 0 && target.status !== 1) return false;
       return true;
     } catch (e) { return false; }
   }

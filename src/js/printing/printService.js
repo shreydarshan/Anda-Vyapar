@@ -68,9 +68,10 @@ function openPartySlipModal(s){
 // before resetting the billing form for the next customer.
 async function handleBillPrinting(o){
   openSlipModal(o); // always show the receipt for confirmation
-  scheduleSlipAutoClose(6000);
-  // In Electron, dispatch directly to the pre-warmed native print window
-  // without an extra getPrinters() pre-check round-trip for instant billing.
+  scheduleSlipAutoClose(4500);
+  // In Electron, av-print-receipt performs the physical readiness check
+  // (preparePrinterForPrint) once right before printing — avoiding a duplicate
+  // PowerShell round-trip while still skipping unavailable printers cleanly.
   if (IS_ELECTRON && window.electronAPI && window.electronAPI.printReceipt) {
     await printModalSlip();
     return;
@@ -80,8 +81,8 @@ async function handleBillPrinting(o){
     await printModalSlip();
   } else {
     toast(lang==='hi'
-      ? 'बिल सेव हुआ। प्रिंटर उपलब्ध नहीं — मैन्युअल प्रिंट करें।'
-      : 'Bill saved. Printer unavailable — use Print when ready.', 'ti');
+      ? 'बिल सेव हुआ। प्रिंटर उपलब्ध नहीं — तैयार होने पर Print दबाएं।'
+      : 'Bill saved. Printer unavailable — use Print when ready', 'ti');
   }
 }
 
@@ -96,8 +97,8 @@ async function handlePartySalePrinting(s){
     await printModalSlip();
   } else {
     toast(lang==='hi'
-      ? 'पार्टी बिक्री सेव हुई। प्रिंटर उपलब्ध नहीं — मैन्युअल प्रिंट करें।'
-      : 'Party sale saved. Printer unavailable — use Print when ready.', 'ti');
+      ? 'पार्टी बिक्री सेव हुई। प्रिंटर उपलब्ध नहीं — तैयार होने पर Print दबाएं।'
+      : 'Party sale saved. Printer unavailable — use Print when ready', 'ti');
   }
 }
 
@@ -151,7 +152,8 @@ function wrapReceiptHtml(bodyHtml, layout, title, isPreview, isParty) {
 .party-receipt .sign-row{display:flex;justify-content:space-between;font-size:11px;margin-top:14px;padding-top:14px;border-top:1px dotted #000}
 .party-receipt .foot{font-size:12px;margin-top:10px;font-weight:600}
 ` : '';
-  return `<!DOCTYPE html><html><head><title>${title || 'Receipt'}</title><style>
+  const docTitle = 'Anda Vyapar - ' + (title || 'Receipt');
+  return `<!DOCTYPE html><html><head><title>${docTitle}</title><style>
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{background:#fff;color:#000;font-family:'Segoe UI',Arial,sans-serif;${bodyCss}}
 .receipt{${receiptCss};font-size:12px;line-height:1.4}
@@ -341,19 +343,31 @@ async function doPrint(html){
       const showDialog = !!shop.showPrintDialog;
       const res=await window.electronAPI.printReceipt(html, shop.selectedPrinter || undefined, showDialog);
       if(res&&res.ok){
-        toast(lang==='hi'?'✓ रसीद प्रिंट हुई':'✓ Receipt printed','ts');
+        if (res.verified) {
+          toast(lang==='hi'?'✓ रसीद प्रिंट हुई':'✓ Receipt printed','ts');
+        } else {
+          toast(lang==='hi'?'✓ रसीद प्रिंटर को भेजी गई':'✓ Receipt sent to printer','ts');
+        }
         return true;
       }
       // A user-cancelled dialog isn't a failure — don't scare them with
       // "unavailable" for something they chose to do.
       if(res&&res.cancelled){
         toast(lang==='hi'?'प्रिंट रद्द किया गया':'Print cancelled','ti');
+      } else if (res && res.unavailable) {
+        toast(lang==='hi'
+          ? 'बिल सेव हुआ। प्रिंटर उपलब्ध नहीं — तैयार होने पर Print दबाएं।'
+          : 'Bill saved. Printer unavailable — use Print when ready', 'ti');
       } else {
-        toast(lang==='hi'?'प्रिंटर उपलब्ध नहीं':'Printer unavailable','te');
+        toast(lang==='hi'
+          ? 'बिल सेव हुआ। प्रिंटिंग बीच में रुक गई'
+          : 'Bill saved. Printing interrupted', 'te');
       }
       return false;
     }catch(e){
-      toast(lang==='hi'?'प्रिंटर उपलब्ध नहीं':'Printer unavailable','te');
+      toast(lang==='hi'
+        ? 'बिल सेव हुआ। प्रिंटिंग बीच में रुक गई'
+        : 'Bill saved. Printing interrupted', 'te');
       return false;
     }
   }

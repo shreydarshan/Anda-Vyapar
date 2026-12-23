@@ -36,6 +36,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // List installed printers (for the Printer settings dropdown)
   getPrinters: ()      => ipcRenderer.invoke('av-get-printers'),
 
+  // Verify physical printer readiness & clear any stuck Anda Vyapar jobs
+  checkPrinterReady: (printerName) => ipcRenderer.invoke('av-check-printer-ready', printerName),
+
   // Print a receipt natively via the selected thermal printer, or via
   // the OS print dialog if showDialog is true.
   printReceipt: (html, printerName, showDialog) => ipcRenderer.invoke('av-print-receipt', html, printerName, showDialog),
