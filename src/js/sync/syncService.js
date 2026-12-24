@@ -1118,7 +1118,7 @@ const SyncService = (function () {
     if (!client() || !uid()) { setSyncStatus('unconfigured'); return; }
     if (!navigator.onLine) { setSyncStatus(SyncQueue.isDirty() ? 'waiting' : 'off'); return; }
     syncing = true;
-    setSyncStatus('spin');
+    if (SyncQueue.isDirty()) setSyncStatus('spin');
     const dirtyVersionAtStart = SyncQueue.dirtyVersion();
     try {
       const ok = await syncWithRetry(2, !!pullFirst);
@@ -1151,7 +1151,7 @@ const SyncService = (function () {
     }
     if (syncing) { toast(lang === 'hi' ? 'सिंक पहले से चल रहा है...' : 'Sync already in progress…', 'ti'); return; }
     syncing = true;
-    setSyncStatus('spin');
+    if (SyncQueue.isDirty()) setSyncStatus('spin');
     const dirtyVersionAtStart = SyncQueue.dirtyVersion();
     try {
       _lastPullAt = 0;
@@ -1187,10 +1187,10 @@ const SyncService = (function () {
       if (!navigator.onLine) return;
       if (SyncQueue.isDirty()) {
         syncInBackground(false);
-      } else if (Date.now() - _lastPullAt >= 15000) {
+      } else if (Date.now() - _lastPullAt >= 60000) {
         syncInBackground(true);
       }
-    }, 15000);
+    }, 30000);
   }
 
   function stopBackgroundSync() {
@@ -1202,7 +1202,7 @@ const SyncService = (function () {
   window.addEventListener('online', () => { isOnline = true; if (AuthService.getUser()) syncInBackground(false); });
   window.addEventListener('offline', () => { isOnline = false; if (AuthService.getUser()) setSyncStatus(SyncQueue.isDirty() ? 'waiting' : 'off'); });
   window.addEventListener('focus', () => {
-    if (navigator.onLine && AuthService.getUser() && (Date.now() - _lastPullAt >= 2500)) {
+    if (navigator.onLine && AuthService.getUser() && (Date.now() - _lastPullAt >= 30000)) {
       syncInBackground(true);
     }
   });
