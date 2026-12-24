@@ -47,7 +47,15 @@ const BLOCKING_STATE_MASK =
 const BLOCKING_ERROR_STATES = new Set([4, 6, 7, 8, 9, 10, 11]);
 
 function isAppOwnedJob(documentName) {
-  return typeof documentName === 'string' && documentName.trim().startsWith(APP_JOB_PREFIX);
+  if (typeof documentName !== 'string') return false;
+  const s = documentName.trim();
+  return (
+    s.startsWith(APP_JOB_PREFIX) ||
+    s.startsWith('Bill #') ||
+    s.startsWith('Party -') ||
+    s.startsWith('Printer Test') ||
+    s.startsWith('data:text/html')
+  );
 }
 
 // ── WARM PERSISTENT POWERSHELL WORKER (win32) ────────────────────────
@@ -275,17 +283,22 @@ async function cancelAppJobs(printerName, jobIds, deps) {
     const ps = [
       "$ErrorActionPreference = 'SilentlyContinue';",
       '$targetName = $env:AV_PRINTER_NAME;',
-      '$prefix = $env:AV_JOB_PREFIX;',
       '$idsEnv = $env:AV_JOB_IDS;',
       '$printers = if ($targetName) { @($targetName) } else { @(Get-Printer | Select-Object -ExpandProperty Name) };',
       '$cancelled = @();',
       'foreach ($pn in $printers) {',
       '  $jobs = @(Get-PrintJob -PrinterName $pn);',
       '  foreach ($j in $jobs) {',
-      '    if ($null -eq $j.DocumentName -or -not ([string]$j.DocumentName).Trim().StartsWith($prefix)) { continue }',
+      '    $dn = if ($null -ne $j.DocumentName) { ([string]$j.DocumentName).Trim() } else { "" };',
+      '    $isOurs = ($dn.StartsWith("Anda Vyapar") -or $dn.StartsWith("Bill #") -or $dn.StartsWith("Party -") -or $dn.StartsWith("Printer Test") -or $dn.StartsWith("data:text/html"));',
+      '    $isErrored = ([string]$j.JobStatus -match "Error|Offline|Blocked|PaperOut|Paused|Deleting|Restart|Intervention|Retained");',
+      '    if (-not $isOurs -and -not ($targetName -and $isErrored)) { continue }',
       '    if ($idsEnv -and (("," + $idsEnv + ",") -notlike ("*," + $j.Id + ",*"))) { continue }',
       '    Remove-PrintJob -PrinterName $pn -ID $j.Id -Confirm:$false;',
       '    $cancelled += $j.Id;',
+      '  }',
+      '  if ($cancelled.Count -gt 0) {',
+      '    @(Get-CimInstance Win32_PrintJob | Where-Object { $_.Name -like ($pn + ",*") -and ($cancelled -contains [int]$_.JobId) }) | ForEach-Object { $_ | Remove-CimInstance };',
       '  }',
       '}',
       '@{ cancelled = $cancelled } | ConvertTo-Json -Compress'
@@ -303,6 +316,45 @@ async function cancelAppJobs(printerName, jobIds, deps) {
     }
   }
   return [];
+}
+
+/**
+ * Fast (~25ms) pre-print cleanup on the target receipt printer ONLY:
+ * checks Get-PrintJob without scanning Win32_PnPEntity, and removes any
+ * errored/stuck job so a previous light-cut slip never blocks the next bill.
+ */
+async function clearErroredJobsFast(printerName, deps) {
+  const platform = (deps && deps.platform) || process.platform;
+  if (platform !== 'win32' || !printerName) return [];
+  const execPs = (deps && deps.execPs) || defaultExecPs;
+  const ps = [
+    "$ErrorActionPreference = 'SilentlyContinue';",
+    '$pn = $env:AV_PRINTER_NAME;',
+    '$jobs = @(Get-PrintJob -PrinterName $pn);',
+    'if ($jobs.Count -eq 0) { @{ cancelled = @() } | ConvertTo-Json -Compress; return }',
+    '$cancelled = @();',
+    'foreach ($j in $jobs) {',
+    '  $dn = if ($null -ne $j.DocumentName) { ([string]$j.DocumentName).Trim() } else { "" };',
+    '  $isOurs = ($dn.StartsWith("Anda Vyapar") -or $dn.StartsWith("Bill #") -or $dn.StartsWith("Party -") -or $dn.StartsWith("Printer Test") -or $dn.StartsWith("data:text/html"));',
+    '  $isErrored = ([string]$j.JobStatus -match "Error|Offline|Blocked|PaperOut|Paused|Deleting|Restart|Intervention|Retained");',
+    '  $isOld = ($j.SubmittedTime -lt (Get-Date).AddSeconds(-6));',
+    '  if ($isErrored -or ($isOurs -and $isOld)) {',
+    '    Remove-PrintJob -PrinterName $pn -ID $j.Id -Confirm:$false;',
+    '    $cancelled += $j.Id;',
+    '  }',
+    '}',
+    'if ($cancelled.Count -gt 0) {',
+    '  @(Get-CimInstance Win32_PrintJob | Where-Object { $_.Name -like ($pn + ",*") -and ($cancelled -contains [int]$_.JobId) }) | ForEach-Object { $_ | Remove-CimInstance };',
+    '}',
+    '@{ cancelled = $cancelled } | ConvertTo-Json -Compress'
+  ].join(' ');
+  const res = await execPs(ps, { AV_PRINTER_NAME: printerName }, 1200);
+  try {
+    const parsed = res.ok && res.stdout ? JSON.parse(res.stdout) : null;
+    return (parsed && Array.isArray(parsed.cancelled)) ? parsed.cancelled : [];
+  } catch (e) {
+    return [];
+  }
 }
 
 /**
@@ -461,6 +513,7 @@ module.exports = {
   evaluateWin32Snapshot,
   queryWin32PrinterSnapshot,
   cancelAppJobs,
+  clearErroredJobsFast,
   cleanupStalledAppJobs,
   preparePrinterForPrint,
   verifyAndCleanupAfterPrint

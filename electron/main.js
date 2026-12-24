@@ -648,6 +648,12 @@ ipcMain.handle(
             return { ok: false, unavailable: true, error: 'Printer not found' };
           }
           targetName = target.name;
+          // Fast (~25ms) pre-print cleanup on the target receipt printer so an
+          // errored job left by an earlier light cut never blocks the next slip,
+          // even when Windows still reports target.status === 0.
+          if (process.platform === 'win32') {
+            await printerSpooler.clearErroredJobsFast(targetName);
+          }
           if (typeof target.status === 'number' && target.status !== 0) {
             await printerSpooler.cancelAppJobs(targetName);
             printers = await mainWindow.webContents.getPrintersAsync();
@@ -662,7 +668,7 @@ ipcMain.handle(
       const attempt = await runSinglePrintAttempt(html, targetName, false);
       if (attempt.cancelled) return attempt;
       if (!attempt.ok) {
-        printerSpooler.cancelAppJobs(targetName).catch(() => {});
+        printerSpooler.clearErroredJobsFast(targetName).catch(() => {});
         return {
           ok: false,
           interrupted: true,
@@ -672,11 +678,14 @@ ipcMain.handle(
       }
 
       // Non-blocking background check: if power/USB drops right after Windows
-      // accepts the job, cancel ONLY the stalled Anda Vyapar job so it never
-      // blocks future slips or prints a stale backlog later.
+      // accepts the job, cancel ONLY the stalled/errored job so it never
+      // blocks future slips or requires opening Windows Printer Queue.
       setTimeout(() => {
-        printerSpooler.cleanupStalledAppJobs(targetName).catch(() => {});
-      }, 2500);
+        printerSpooler.clearErroredJobsFast(targetName).catch(() => {});
+      }, 2000);
+      setTimeout(() => {
+        printerSpooler.clearErroredJobsFast(targetName).catch(() => {});
+      }, 5000);
 
       return { ok: true, verified: false, sentToPrinter: true };
     });
