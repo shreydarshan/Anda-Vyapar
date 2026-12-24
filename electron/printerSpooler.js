@@ -6,9 +6,10 @@
  * - Never maintain an app-level automatic retry/reprint queue.
  * - Only inspect/cancel print jobs whose DocumentName starts with "Anda Vyapar"
  *   so unrelated documents from other applications are never touched.
- * - All OS queries have strict bounded timeouts and never throw unhandled errors.
+ * - Uses a warm persistent PowerShell worker on Windows so readiness and
+ *   spooler checks run in ~20-50ms instead of 1.5-2.5s cold starts.
  */
-const { execFile } = require('child_process');
+const { execFile, spawn } = require('child_process');
 
 const APP_JOB_PREFIX = 'Anda Vyapar';
 
@@ -22,10 +23,10 @@ const PRINTER_STATE_MANUAL_FEED = 0x00000020;
 const PRINTER_STATE_PAPER_PROBLEM = 0x00000040;
 const PRINTER_STATE_OFFLINE = 0x00000080;
 const PRINTER_STATE_NOT_AVAILABLE = 0x00001000;
+const PRINTER_STATE_USER_INTERVENTION = 0x00100000;
 const PRINTER_STATE_OUT_OF_MEMORY = 0x00200000;
 const PRINTER_STATE_DOOR_OPEN = 0x00400000;
 const PRINTER_STATE_SERVER_UNKNOWN = 0x00800000;
-const PRINTER_STATE_USER_INTERVENTION = 0x00100000;
 
 const BLOCKING_STATE_MASK =
   PRINTER_STATE_PAUSED |
@@ -49,7 +50,114 @@ function isAppOwnedJob(documentName) {
   return typeof documentName === 'string' && documentName.trim().startsWith(APP_JOB_PREFIX);
 }
 
+// ── WARM PERSISTENT POWERSHELL WORKER (win32) ────────────────────────
+// Avoids 1.5-2.5s powershell.exe startup latency on every Place Order.
+let _psProc = null;
+let _psQueue = Promise.resolve();
+let _psBuffer = '';
+let _psPending = null;
+
+function killPsWorker() {
+  if (_psProc) {
+    try { _psProc.kill(); } catch (e) {}
+    _psProc = null;
+  }
+  if (_psPending) {
+    const p = _psPending;
+    _psPending = null;
+    clearTimeout(p.timer);
+    p.resolve({ ok: false, stdout: '', error: 'worker closed' });
+  }
+  _psBuffer = '';
+}
+
+function ensurePsWorker() {
+  if (process.platform !== 'win32') return null;
+  if (_psProc && !_psProc.killed && _psProc.exitCode === null) return _psProc;
+
+  const proc = spawn(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-NoLogo', '-WindowStyle', 'Hidden', '-Command', '-'],
+    { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] }
+  );
+
+  proc.stdout.setEncoding('utf8');
+  proc.stdout.on('data', chunk => {
+    _psBuffer += chunk;
+    let idx;
+    while ((idx = _psBuffer.indexOf('\n')) !== -1) {
+      const line = _psBuffer.slice(0, idx).trim();
+      _psBuffer = _psBuffer.slice(idx + 1);
+      if (_psPending && line.startsWith(_psPending.marker)) {
+        const p = _psPending;
+        _psPending = null;
+        clearTimeout(p.timer);
+        p.resolve({ ok: true, stdout: line.slice(p.marker.length) });
+      }
+    }
+  });
+
+  proc.on('exit', () => {
+    if (_psProc === proc) _psProc = null;
+    if (_psPending) {
+      const p = _psPending;
+      _psPending = null;
+      clearTimeout(p.timer);
+      p.resolve({ ok: false, stdout: '', error: 'powershell exited' });
+    }
+  });
+
+  proc.on('error', () => {
+    if (_psProc === proc) _psProc = null;
+  });
+
+  _psProc = proc;
+  return proc;
+}
+
+function prewarm() {
+  if (process.platform === 'win32') {
+    try { ensurePsWorker(); } catch (e) {}
+  }
+}
+
 function defaultExecPs(psCommand, envVars, timeoutMs) {
+  if (process.platform === 'win32') {
+    const task = _psQueue.then(() => new Promise(resolve => {
+      const proc = ensurePsWorker();
+      if (!proc || !proc.stdin.writable) {
+        return resolve(fallbackExecPs(psCommand, envVars, timeoutMs));
+      }
+      const marker = '__AVPS_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8) + '__:';
+      const envSetters = Object.entries(envVars || {}).map(([k, v]) => {
+        const b64 = Buffer.from(String(v || ''), 'utf8').toString('base64');
+        return `$env:${k}=[System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${b64}'))`;
+      }).join('; ');
+      const wrapped = `${envSetters ? envSetters + '; ' : ''}$__out = & { ${psCommand} }; Write-Output ('${marker}' + ($__out | Out-String -Stream | Where-Object { $_ -ne '' } | Select-Object -First 1))\n`;
+      const timer = setTimeout(() => {
+        if (_psPending && _psPending.marker === marker) {
+          _psPending = null;
+          killPsWorker();
+          resolve({ ok: false, stdout: '', error: 'timeout' });
+        }
+      }, timeoutMs || 3500);
+      _psPending = { marker, resolve, timer };
+      try {
+        proc.stdin.write(wrapped, 'utf8');
+      } catch (e) {
+        clearTimeout(timer);
+        _psPending = null;
+        killPsWorker();
+        resolve(fallbackExecPs(psCommand, envVars, timeoutMs));
+      }
+    }));
+    _psQueue = task.catch(() => {});
+    return task;
+  }
+  return fallbackExecPs(psCommand, envVars, timeoutMs);
+}
+
+function fallbackExecPs(psCommand, envVars, timeoutMs) {
   return new Promise(resolve => {
     try {
       execFile(
@@ -57,7 +165,7 @@ function defaultExecPs(psCommand, envVars, timeoutMs) {
         ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', psCommand],
         {
           windowsHide: true,
-          timeout: timeoutMs || 2500,
+          timeout: timeoutMs || 3500,
           env: Object.assign({}, process.env, envVars || {})
         },
         (err, stdout) => {
@@ -76,6 +184,11 @@ function isJobBlockedOrErrored(jobStatus) {
   return /error|offline|blocked|paperout|paper_out|paused|user_intervention|intervention|deleting|restart|retained/i.test(
     String(jobStatus)
   );
+}
+
+function isJobActivelyPrinting(jobStatus) {
+  if (!jobStatus) return false;
+  return /printing|spooling/i.test(String(jobStatus)) && !isJobBlockedOrErrored(jobStatus);
 }
 
 function evaluateWin32Snapshot(snapshot) {
@@ -111,9 +224,9 @@ function evaluateWin32Snapshot(snapshot) {
     return { ready: false, reason: 'Printer reported hardware error (' + (detErr || extErr) + ')', code };
   }
 
-  // USB port physical connection verification: many thermal drivers leave
-  // WorkOffline=false when USB is unplugged or power is switched off, while
-  // Windows PnP removes or marks the USBPRINT entity non-OK.
+  // Only treat USB as disconnected when Windows explicitly reports matching
+  // USBPRINT/Printer PnP device(s) as disconnected/not OK (never when PnP
+  // query returns 0 generic matches for drivers like Helett H80i).
   const portName = String(p.PortName || '');
   if (/^USB\d+/i.test(portName) && snapshot.usbChecked) {
     if (!snapshot.usbConnected) {
@@ -129,23 +242,22 @@ async function queryWin32PrinterSnapshot(printerName, deps) {
   const ps = [
     "$ErrorActionPreference = 'SilentlyContinue';",
     '$targetName = $env:AV_PRINTER_NAME;',
-    '$printers = @(Get-CimInstance Win32_Printer);',
-    '$p = if ($targetName) { $printers | Where-Object { $_.Name -eq $targetName } | Select-Object -First 1 } else { $printers | Where-Object { $_.Default -eq $true } | Select-Object -First 1 };',
-    'if (-not $p) { @{ found = $false } | ConvertTo-Json -Compress; exit 0 }',
+    '$p = if ($targetName) { Get-CimInstance Win32_Printer -Filter ("Name=\'" + $targetName.Replace("\'", "\'\'") + "\'") | Select-Object -First 1 } else { Get-CimInstance Win32_Printer -Filter "Default = True" | Select-Object -First 1 };',
+    'if (-not $p) { @{ found = $false } | ConvertTo-Json -Compress; return }',
     '$jobs = @(Get-PrintJob -PrinterName $p.Name | ForEach-Object { @{ Id = $_.Id; DocumentName = $_.DocumentName; JobStatus = [string]$_.JobStatus } });',
     '$usbChecked = $false; $usbConnected = $true;',
     "if ($p.PortName -match '^USB\\d+') {",
-    '  $usbChecked = $true;',
-    "  $usbDevs = @(Get-CimInstance Win32_PnPEntity | Where-Object { $_.DeviceID -like 'USBPRINT*' -or ($_.PNPClass -eq 'Printer' -and $_.DeviceID -like 'USB*') });",
-    '  $matching = @($usbDevs | Where-Object { $_.Name -eq $p.Name -or $_.Name -like ("*" + $p.Name + "*") });',
-    '  $checkSet = if ($matching.Count -gt 0) { $matching } else { $usbDevs };',
-    "  $okDevs = @($checkSet | Where-Object { $_.Status -eq 'OK' -and ($null -eq $_.ConfigManagerErrorCode -or $_.ConfigManagerErrorCode -eq 0) });",
-    '  $usbConnected = ($okDevs.Count -gt 0);',
+    "  $usbDevs = @(Get-CimInstance Win32_PnPEntity -Filter \"DeviceID LIKE 'USBPRINT%'\" | Where-Object { $_.Name -eq $p.Name -or $_.Name -like ('*' + $p.Name + '*') });",
+    '  if ($usbDevs.Count -gt 0) {',
+    '    $usbChecked = $true;',
+    "    $okDevs = @($usbDevs | Where-Object { $_.Status -eq 'OK' -and ($null -eq $_.ConfigManagerErrorCode -or $_.ConfigManagerErrorCode -eq 0) });",
+    '    $usbConnected = ($okDevs.Count -gt 0);',
+    '  }',
     '}',
     '@{ found = $true; printer = @{ Name = $p.Name; PortName = $p.PortName; WorkOffline = [bool]$p.WorkOffline; PrinterStatus = [int]$p.PrinterStatus; PrinterState = [int]$p.PrinterState; DetectedErrorState = [int]$p.DetectedErrorState; ExtendedDetectedErrorState = [int]$p.ExtendedDetectedErrorState }; jobs = $jobs; usbChecked = $usbChecked; usbConnected = $usbConnected } | ConvertTo-Json -Depth 4 -Compress'
   ].join(' ');
 
-  const res = await execPs(ps, { AV_PRINTER_NAME: printerName || '' }, 2500);
+  const res = await execPs(ps, { AV_PRINTER_NAME: printerName || '' }, 3500);
   if (!res.ok || !res.stdout) return null;
   try {
     return JSON.parse(res.stdout);
@@ -181,7 +293,7 @@ async function cancelAppJobs(printerName, jobIds, deps) {
       AV_PRINTER_NAME: printerName || '',
       AV_JOB_PREFIX: APP_JOB_PREFIX,
       AV_JOB_IDS: idList
-    }, 2500);
+    }, 3000);
     try {
       const parsed = res.ok && res.stdout ? JSON.parse(res.stdout) : null;
       return (parsed && Array.isArray(parsed.cancelled)) ? parsed.cancelled : [];
@@ -220,7 +332,25 @@ async function preparePrinterForPrint(printerName, deps) {
   }
 
   let snap = await queryWin32PrinterSnapshot(printerName, deps);
-  if (!snap || !snap.found) {
+  if (!snap) {
+    // Fallback to Electron's native EnumPrinters list if PowerShell/WMI failed
+    const getPrinters = deps && deps.getPrinters;
+    if (typeof getPrinters === 'function') {
+      try {
+        const list = await getPrinters();
+        const target = printerName
+          ? (list || []).find(p => p.name === printerName)
+          : ((list || []).find(p => p.isDefault) || (list || [])[0]);
+        if (!target) return { ready: false, reason: 'Printer not found', code: 'not_found' };
+        if (typeof target.status === 'number' && (target.status & BLOCKING_STATE_MASK) !== 0) {
+          return { ready: false, reason: 'Printer unavailable (status ' + target.status + ')', code: 'offline' };
+        }
+        return { ready: true, printerName: target.name };
+      } catch (e) {}
+    }
+    return { ready: false, reason: 'Printer status check timed out', code: 'error' };
+  }
+  if (!snap.found) {
     return { ready: false, reason: 'Printer not found', code: 'not_found' };
   }
 
@@ -248,8 +378,8 @@ async function verifyAndCleanupAfterPrint(printerName, opts, deps) {
     return { ok: true, verified: false, sentToPrinter: true };
   }
 
-  const maxWaitMs = (opts && opts.maxWaitMs) || 2200;
-  const pollMs = (opts && opts.pollMs) || 350;
+  const maxWaitMs = (opts && opts.maxWaitMs) || 1800;
+  const pollMs = (opts && opts.pollMs) || 300;
   const sleep = (deps && deps.sleep) || (ms => new Promise(r => setTimeout(r, ms)));
   const start = Date.now();
 
@@ -280,6 +410,12 @@ async function verifyAndCleanupAfterPrint(printerName, opts, deps) {
       return { ok: false, interrupted: true, error: 'Spooler job entered error state' };
     }
 
+    // If the job is actively printing and we've waited >= 900ms, don't delay the
+    // next bill: report sentToPrinter cleanly.
+    if ((Date.now() - start) >= 900 && appJobs.every(j => isJobActivelyPrinting(j.JobStatus))) {
+      return { ok: true, verified: false, sentToPrinter: true };
+    }
+
     if (Date.now() - start + pollMs > maxWaitMs) break;
     await sleep(pollMs);
   }
@@ -302,6 +438,8 @@ async function verifyAndCleanupAfterPrint(printerName, opts, deps) {
 
 module.exports = {
   APP_JOB_PREFIX,
+  prewarm,
+  killPsWorker,
   isAppOwnedJob,
   isJobBlockedOrErrored,
   evaluateWin32Snapshot,

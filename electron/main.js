@@ -719,6 +719,7 @@ function createWindow() {
       mainWindow.show();
       mainWindow.focus();
       prewarmPrintWindow();
+      printerSpooler.prewarm();
     }
   });
 
@@ -887,5 +888,6 @@ app.on('before-quit', () => {
 });
 
 app.on('will-quit', () => {
+  try { printerSpooler.killPsWorker(); } catch (e) {}
   try { sqliteStore.closeAllDbs(); } catch (e) {}
 });
