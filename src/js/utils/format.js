@@ -770,10 +770,57 @@ function _stockLogTimeMs(l) {
   return 0;
 }
 
+function _isPureOrderOutNote(note) {
+  const s = String(note || '').trim();
+  return /^(Order #\d+|ऑर्डर #\d+)(\s|$)/i.test(s);
+}
+
 // Sort stock log newest-first, using Order # descending as a deterministic
-// tie-breaker when batched cloud rows share the same timestamp.
+// tie-breaker when batched cloud rows share the same timestamp. Also
+// removes duplicate pure Order #N OUT rows (keeping the earliest/original
+// timestamp) without touching manual, purchase, edit, or delete movements.
 function sortStockLogDesc(arr) {
-  if (!Array.isArray(arr) || arr.length < 2) return arr;
+  if (!Array.isArray(arr)) return arr;
+  if (arr.length > 1) {
+    const byOrder = new Map();
+    const seenExact = new Set();
+    const seenCloud = new Set();
+    const cleaned = [];
+    for (const l of arr) {
+      if (!l || typeof l !== 'object') continue;
+      if (l._cloudId) {
+        if (seenCloud.has(l._cloudId)) continue;
+        seenCloud.add(l._cloudId);
+      }
+      const exactKey = `${l.ts}|${l.type}|${l.note}`;
+      if (seenExact.has(exactKey)) continue;
+      seenExact.add(exactKey);
+
+      if (l.type === 'OUT' && _isPureOrderOutNote(l.note)) {
+        const oid = _stockLogOrderNum(l.note);
+        if (oid > 0) {
+          const prevIdx = byOrder.get(oid);
+          if (prevIdx !== undefined) {
+            const prev = cleaned[prevIdx];
+            const prevMs = _stockLogTimeMs(prev);
+            const curMs = _stockLogTimeMs(l);
+            // Prefer the earlier (original order) timestamp over a later cloud sync timestamp
+            if (curMs > 0 && (prevMs === 0 || curMs < prevMs)) {
+              cleaned[prevIdx] = l;
+            }
+            continue;
+          }
+          byOrder.set(oid, cleaned.length);
+        }
+      }
+      cleaned.push(l);
+    }
+    if (cleaned.length !== arr.length) {
+      arr.length = 0;
+      for (const item of cleaned) arr.push(item);
+    }
+  }
+  if (arr.length < 2) return arr;
   return arr.sort((a, b) => {
     const ta = _stockLogTimeMs(a), tb = _stockLogTimeMs(b);
     if (tb !== ta) return tb - ta;

@@ -770,6 +770,7 @@ const SyncService = (function () {
       const bd = eggBD(row.eggs);
       return { ts, isoDate, type: row.type === 'purchase' ? 'IN' : 'OUT', boxes: bd.boxes, trays: bd.trays, pieces: bd.pieces, note: row.reference || '', _cloudId: row.id, _ms: rowDate.getTime() };
     }).sort((a, b) => (b._ms - a._ms) || (_stockLogOrderNum(b.note) - _stockLogOrderNum(a.note))).map(({ _ms, ...rest }) => rest);
+    if (typeof sortStockLogDesc === 'function') sortStockLogDesc(nextStockLog);
 
     let nextCustLedger = {};
     const custPayMap = (syncMeta && syncMeta.custPayments) || {};
@@ -1080,11 +1081,23 @@ const SyncService = (function () {
     let fpStockUpdated = false;
     const logSigs = new Set(stockLog.map(l => `${l.ts}|${l.type}|${l.note}`));
     const logCloudIds = new Set(stockLog.map(l => l._cloudId).filter(Boolean));
+    const logOrderOutIds = new Set();
+    stockLog.forEach(l => {
+      if (l && l.type === 'OUT' && typeof _isPureOrderOutNote === 'function' && _isPureOrderOutNote(l.note)) {
+        const oid = _stockLogOrderNum(l.note);
+        if (oid > 0) logOrderOutIds.add(oid);
+      }
+    });
     let addedEggsDelta = 0;
     snap.stockLog.forEach(l => {
       const sig = `${l.ts}|${l.type}|${l.note}`;
       if (l._cloudId && logCloudIds.has(l._cloudId)) return;
       if (logSigs.has(sig)) return;
+      if (l.type === 'OUT' && typeof _isPureOrderOutNote === 'function' && _isPureOrderOutNote(l.note)) {
+        const oid = _stockLogOrderNum(l.note);
+        if (oid > 0 && logOrderOutIds.has(oid)) return;
+        if (oid > 0) logOrderOutIds.add(oid);
+      }
       // Never resurrect stockLog entries that were cleared/deleted locally while dirty
       if (isDirty && l._cloudId && fpLocal.stock && fpLocal.stock[l._cloudId]) return;
       stockLog.push(l);
