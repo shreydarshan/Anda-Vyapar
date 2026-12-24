@@ -356,8 +356,8 @@ async function doPrint(html){
         toast(lang==='hi'?'प्रिंट रद्द किया गया':'Print cancelled','ti');
       } else if (res && res.unavailable) {
         toast(lang==='hi'
-          ? 'बिल सेव हुआ। प्रिंटर उपलब्ध नहीं — तैयार होने पर Print दबाएं।'
-          : 'Bill saved. Printer unavailable — use Print when ready', 'ti');
+          ? 'बिल सेव हुआ। प्रिंटर ऑफ़लाइन है — तैयार होने पर Print दबाएं।'
+          : 'Bill saved. Printer offline — use Print when ready', 'ti');
       } else {
         toast(lang==='hi'
           ? 'बिल सेव हुआ। प्रिंटिंग बीच में रुक गई'

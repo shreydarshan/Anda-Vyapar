@@ -233,13 +233,13 @@ function evaluateWin32Snapshot(snapshot) {
     return { ready: false, reason: 'Printer reported hardware error (' + (detErr || extErr) + ')', code };
   }
 
-  // Only treat USB as disconnected when Windows explicitly reports matching
-  // USBPRINT/Printer PnP device(s) as disconnected/not OK (never when PnP
-  // query returns 0 generic matches for drivers like Helett H80i).
+  // Check Windows PnP physical presence (Get-PnpDevice Present & Status='OK'):
+  // When USB thermal printer is powered off or unplugged, Windows still leaves
+  // Win32_Printer WorkOffline=false while PnP drops Present=false / Status='Unknown'.
   const portName = String(p.PortName || '');
   if (/^USB\d+/i.test(portName) && snapshot.usbChecked) {
     if (!snapshot.usbConnected) {
-      return { ready: false, reason: 'USB printer powered off or disconnected', code: 'usb_disconnected' };
+      return { ready: false, reason: 'Printer offline / USB disconnected', code: 'usb_disconnected' };
     }
   }
 
@@ -256,17 +256,22 @@ async function queryWin32PrinterSnapshot(printerName, deps) {
     '$jobs = @(Get-PrintJob -PrinterName $p.Name | ForEach-Object { @{ Id = $_.Id; DocumentName = $_.DocumentName; JobStatus = [string]$_.JobStatus } });',
     '$usbChecked = $false; $usbConnected = $true;',
     "if ($p.PortName -match '^USB\\d+') {",
-    "  $usbDevs = @(Get-CimInstance Win32_PnPEntity -Filter \"DeviceID LIKE 'USBPRINT%'\" | Where-Object { $_.Name -eq $p.Name -or $_.Name -like ('*' + $p.Name + '*') });",
-    '  if ($usbDevs.Count -gt 0) {',
+    '  $named = @(Get-PnpDevice -FriendlyName ("*" + $p.Name + "*") | Where-Object { $_.Class -in @("Printer","PrintQueue","USB") -or $_.InstanceId -like "USBPRINT*" });',
+    '  if ($named.Count -gt 0) {',
     '    $usbChecked = $true;',
-    "    $okDevs = @($usbDevs | Where-Object { $_.Status -eq 'OK' -and ($null -eq $_.ConfigManagerErrorCode -or $_.ConfigManagerErrorCode -eq 0) });",
-    '    $usbConnected = ($okDevs.Count -gt 0);',
+    '    $usbConnected = (@($named | Where-Object { $_.Present -eq $true -and $_.Status -eq "OK" }).Count -gt 0);',
+    '  } else {',
+    '    $usbSup = @(Get-PnpDevice -FriendlyName "*USB Printing Support*");',
+    '    if ($usbSup.Count -gt 0) {',
+    '      $usbChecked = $true;',
+    '      $usbConnected = (@($usbSup | Where-Object { $_.Present -eq $true -and $_.Status -eq "OK" }).Count -gt 0);',
+    '    }',
     '  }',
     '}',
     '@{ found = $true; printer = @{ Name = $p.Name; PortName = $p.PortName; WorkOffline = [bool]$p.WorkOffline; PrinterStatus = [int]$p.PrinterStatus; PrinterState = [int]$p.PrinterState; DetectedErrorState = [int]$p.DetectedErrorState; ExtendedDetectedErrorState = [int]$p.ExtendedDetectedErrorState }; jobs = $jobs; usbChecked = $usbChecked; usbConnected = $usbConnected } | ConvertTo-Json -Depth 4 -Compress'
   ].join(' ');
 
-  const res = await execPs(ps, { AV_PRINTER_NAME: printerName || '' }, 3500);
+  const res = await execPs(ps, { AV_PRINTER_NAME: printerName || '' }, 3000);
   if (!res.ok || !res.stdout) return null;
   try {
     return JSON.parse(res.stdout);
@@ -319,51 +324,76 @@ async function cancelAppJobs(printerName, jobIds, deps) {
 }
 
 /**
- * Fast (~25ms) spooler cleanup on the target receipt printer ONLY:
- * - When maxAgeSec === 0 (pre-print): cancels ANY existing Anda Vyapar / errored
- *   job still sitting in the queue so stale offline/failed slips never print later.
- * - When maxAgeSec > 0 (post-print background check): cancels any errored job or
- *   any Anda Vyapar job still unprinted after maxAgeSec seconds (meaning the
- *   printer is powered off, disconnected, or stalled).
+ * Pre-flight readiness check for Desktop instant printing:
+ * - Verifies hardware power/USB/offline/paper/error state FIRST so orders
+ *   placed while the printer is off NEVER enter the Windows spooler.
+ * - If the printer IS online/ready and has a permanently errored/dead job
+ *   left over from an earlier power cut, clears only that dead error job so
+ *   new bills never get blocked. Leaves an actively resuming mid-cut slip untouched.
  */
-async function clearErroredJobsFast(printerName, maxAgeSec, deps) {
-  if (typeof maxAgeSec === 'object' && maxAgeSec !== null) {
-    deps = maxAgeSec;
-    maxAgeSec = 0;
-  }
-  const ageSec = typeof maxAgeSec === 'number' ? maxAgeSec : 0;
+async function preparePrinterFast(printerName, deps) {
   const platform = (deps && deps.platform) || process.platform;
-  if (platform !== 'win32' || !printerName) return [];
-  const execPs = (deps && deps.execPs) || defaultExecPs;
-  const ps = [
-    "$ErrorActionPreference = 'SilentlyContinue';",
-    '$pn = $env:AV_PRINTER_NAME;',
-    '$age = [double]$env:AV_MAX_AGE_SEC;',
-    '$jobs = @(Get-PrintJob -PrinterName $pn);',
-    'if ($jobs.Count -eq 0) { @{ cancelled = @() } | ConvertTo-Json -Compress; return }',
-    '$cancelled = @();',
-    'foreach ($j in $jobs) {',
-    '  $dn = if ($null -ne $j.DocumentName) { ([string]$j.DocumentName).Trim() } else { "" };',
-    '  $isOurs = ($dn.StartsWith("Anda Vyapar") -or $dn.StartsWith("Bill #") -or $dn.StartsWith("Party -") -or $dn.StartsWith("Printer Test") -or $dn.StartsWith("data:text/html"));',
-    '  $isErrored = ([string]$j.JobStatus -match "Error|Offline|Blocked|PaperOut|Paused|Deleting|Restart|Intervention|Retained");',
-    '  $isOld = ($age -le 0) -or ($j.SubmittedTime -lt (Get-Date).AddSeconds(-$age));',
-    '  if ($isErrored -or ($isOurs -and $isOld)) {',
-    '    Remove-PrintJob -PrinterName $pn -ID $j.Id -Confirm:$false;',
-    '    $cancelled += $j.Id;',
-    '  }',
-    '}',
-    'if ($cancelled.Count -gt 0) {',
-    '  @(Get-CimInstance Win32_PrintJob | Where-Object { $_.Name -like ($pn + ",*") -and ($cancelled -contains [int]$_.JobId) }) | ForEach-Object { $_ | Remove-CimInstance };',
-    '}',
-    '@{ cancelled = $cancelled } | ConvertTo-Json -Compress'
-  ].join(' ');
-  const res = await execPs(ps, { AV_PRINTER_NAME: printerName, AV_MAX_AGE_SEC: String(ageSec) }, 1200);
-  try {
-    const parsed = res.ok && res.stdout ? JSON.parse(res.stdout) : null;
-    return (parsed && Array.isArray(parsed.cancelled)) ? parsed.cancelled : [];
-  } catch (e) {
-    return [];
+  if (platform !== 'win32') {
+    const getPrinters = deps && deps.getPrinters;
+    if (typeof getPrinters === 'function') {
+      try {
+        const list = await getPrinters();
+        if (!list || !list.length) return { ready: false, reason: 'No printers installed', code: 'not_found' };
+        const target = printerName
+          ? list.find(p => p.name === printerName)
+          : (list.find(p => p.isDefault) || list[0]);
+        if (!target) return { ready: false, reason: 'Selected printer not found', code: 'not_found' };
+        if (typeof target.status === 'number' && target.status !== 0 && target.status !== 1) {
+          return { ready: false, reason: 'Printer offline', code: 'offline' };
+        }
+        return { ready: true, printerName: target.name };
+      } catch (e) {
+        return { ready: true };
+      }
+    }
+    return { ready: true };
   }
+
+  let snap = await queryWin32PrinterSnapshot(printerName, deps);
+  if (!snap) {
+    const getPrinters = deps && deps.getPrinters;
+    if (typeof getPrinters === 'function') {
+      try {
+        const list = await getPrinters();
+        const target = printerName
+          ? (list || []).find(p => p.name === printerName)
+          : ((list || []).find(p => p.isDefault) || (list || [])[0]);
+        if (!target) return { ready: false, reason: 'Printer not found', code: 'not_found' };
+        if (typeof target.status === 'number' && (target.status & BLOCKING_STATE_MASK) !== 0) {
+          return { ready: false, reason: 'Printer offline', code: 'offline' };
+        }
+        return { ready: true, printerName: target.name };
+      } catch (e) {}
+    }
+    return { ready: false, reason: 'Printer offline', code: 'offline' };
+  }
+  if (!snap.found) {
+    return { ready: false, reason: 'Printer not found', code: 'not_found' };
+  }
+
+  const evalState = evaluateWin32Snapshot(snap);
+  if (!evalState.ready) {
+    // Printer is currently offline/powered off/paper-out:
+    // NEVER submit new orders! Any 1 job already in the spooler from an
+    // interrupted mid-print is NOT cleared here so it can finish cleanly
+    // when electricity returns (zero extra offline orders are added).
+    return evalState;
+  }
+
+  // Printer IS physically online & connected again!
+  // If any dead/errored/retained job from an earlier power cut is stuck
+  // blocking the queue, clear ONLY dead errored jobs automatically.
+  const deadJobs = (snap.jobs || []).filter(j => isJobBlockedOrErrored(j.JobStatus));
+  if (deadJobs.length > 0) {
+    await cancelAppJobs(snap.printer.Name, deadJobs.map(j => j.Id), deps);
+  }
+
+  return { ready: true, printerName: snap.printer.Name, portName: snap.printer.PortName };
 }
 
 /**
@@ -522,7 +552,7 @@ module.exports = {
   evaluateWin32Snapshot,
   queryWin32PrinterSnapshot,
   cancelAppJobs,
-  clearErroredJobsFast,
+  preparePrinterFast,
   cleanupStalledAppJobs,
   preparePrinterForPrint,
   verifyAndCleanupAfterPrint

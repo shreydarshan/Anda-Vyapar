@@ -620,13 +620,13 @@ function runSinglePrintAttempt(html, printerName, showDialog) {
   });
 }
 
-// Render receipt HTML in the pre-warmed hidden window and print immediately.
-// Instant fast-path:
-// - Uses Electron's native getPrintersAsync() (~2ms, zero PowerShell delay)
-//   so connected printers print within milliseconds.
-// - Only clears stuck Anda Vyapar jobs via PowerShell if Windows reports a
-//   non-zero printer status before printing, or in a non-blocking background
-//   check after printing so failed/interrupted jobs never block future slips.
+// Render receipt HTML in the pre-warmed hidden window and print immediately
+// ONLY when the printer is physically online/connected.
+// - Checks readiness via warm PowerShell worker (~30ms): if offline, skips
+//   immediately with zero spooler job created and reports Printer offline.
+// - When back online, automatically clears any permanently errored job from
+//   an earlier failure so new slips never require manual queue cancellation,
+//   while allowing a single interrupted mid-cut slip to finish on power return.
 ipcMain.handle(
   'av-print-receipt',
   (event, html, printerName, showDialog) => {
@@ -637,38 +637,24 @@ ipcMain.handle(
         return { ok: false, interrupted: true, error: res.error || 'Printing interrupted' };
       }
 
-      let targetName = printerName || '';
-      try {
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          let printers = await mainWindow.webContents.getPrintersAsync();
-          let target = targetName
-            ? printers.find(p => p.name === targetName)
-            : (printers.find(p => p.isDefault) || printers[0]);
-          if (!target) {
-            return { ok: false, unavailable: true, error: 'Printer not found' };
-          }
-          targetName = target.name;
-          // Fast (~25ms) pre-print cleanup on the target receipt printer: cancels
-          // any leftover offline/errored Anda Vyapar job before submitting a new
-          // receipt so old skipped slips can never print later.
-          if (process.platform === 'win32') {
-            await printerSpooler.clearErroredJobsFast(targetName, 0);
-          }
-          if (typeof target.status === 'number' && target.status !== 0) {
-            await printerSpooler.cancelAppJobs(targetName);
-            printers = await mainWindow.webContents.getPrintersAsync();
-            target = printers.find(p => p.name === targetName) || target;
-            if (typeof target.status === 'number' && (target.status & 0x00D010DF) !== 0) {
-              return { ok: false, unavailable: true, error: 'Printer unavailable (status ' + target.status + ')' };
-            }
-          }
+      const prep = await printerSpooler.preparePrinterFast(printerName, {
+        getPrinters: async () => {
+          if (!mainWindow || mainWindow.isDestroyed()) return [];
+          return await mainWindow.webContents.getPrintersAsync();
         }
-      } catch (e) {}
+      });
+      if (!prep || !prep.ready) {
+        return {
+          ok: false,
+          unavailable: true,
+          error: (prep && prep.reason) || 'Printer offline'
+        };
+      }
 
+      const targetName = prep.printerName || printerName;
       const attempt = await runSinglePrintAttempt(html, targetName, false);
       if (attempt.cancelled) return attempt;
       if (!attempt.ok) {
-        printerSpooler.clearErroredJobsFast(targetName, 0).catch(() => {});
         return {
           ok: false,
           interrupted: true,
@@ -677,18 +663,7 @@ ipcMain.handle(
         };
       }
 
-      // Non-blocking background check: if the printer is powered off or
-      // disconnected, the job will still be sitting unprinted in the spooler
-      // after 2s / 4s — cancel ONLY our job so it NEVER prints later when the
-      // printer comes back online.
-      setTimeout(() => {
-        printerSpooler.clearErroredJobsFast(targetName, 1.8).catch(() => {});
-      }, 2200);
-      setTimeout(() => {
-        printerSpooler.clearErroredJobsFast(targetName, 3.5).catch(() => {});
-      }, 4500);
-
-      return { ok: true, verified: false, sentToPrinter: true };
+      return { ok: true, verified: true, sentToPrinter: true };
     });
     _printQueue = task.catch(() => {});
     return task;
