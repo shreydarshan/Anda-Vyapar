@@ -130,7 +130,8 @@ function defaultExecPs(psCommand, envVars, timeoutMs) {
       }
       const marker = '__AVPS_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8) + '__:';
       const envSetters = Object.entries(envVars || {}).map(([k, v]) => {
-        const b64 = Buffer.from(String(v || ''), 'utf8').toString('base64');
+        if (!v) return `$env:${k}=''`;
+        const b64 = Buffer.from(String(v), 'utf8').toString('base64');
         return `$env:${k}=[System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${b64}'))`;
       }).join('; ');
       const wrapped = `${envSetters ? envSetters + '; ' : ''}$__out = & { ${psCommand} }; Write-Output ('${marker}' + ($__out | Out-String -Stream | Where-Object { $_ -ne '' } | Select-Object -First 1))\n`;
