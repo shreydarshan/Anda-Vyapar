@@ -13,6 +13,20 @@
 // (applyPayload() ignores unknown fields), and it means the on-disk
 // account file itself is self-describing too.
 const AV_BACKUP_FORMAT_VERSION = 1;
+let _lastObservedStockEggs = null;
+let _sqliteBaseReady = false;
+
+function _stockAtKey() { return 'av4_stock_at_' + currentAccountKey; }
+function getStockUpdatedAt() {
+  try { return parseInt(localStorage.getItem(_stockAtKey()) || '0', 10) || 0; } catch (e) { return 0; }
+}
+function touchStockUpdatedAtIfChanged() {
+  const cur = (stock && typeof stock.eggs === 'number') ? stock.eggs : 0;
+  if (_lastObservedStockEggs !== null && cur !== _lastObservedStockEggs) {
+    try { localStorage.setItem(_stockAtKey(), String(Date.now())); } catch (e) {}
+  }
+  _lastObservedStockEggs = cur;
+}
 
 function buildPayload() {
   return {
@@ -30,12 +44,14 @@ function buildPayload() {
 
 function applyPayload(d) {
   resetBusinessState();
+  _sqliteBaseReady = !!(d && Array.isArray(d.orders));
   if (!d) return;
   if (d.rates) rates = d.rates;
   if (d.orders) { orders = sanitizeOrders(d.orders); counter = safeNum(d.counter) || orders.length; }
   if (d.udhar) udhar = sanitizeUdhar(d.udhar);
   if (d.shop) shop = d.shop;
   if (d.stock) stock = sanitizeStock(d.stock);
+  _lastObservedStockEggs = (stock && typeof stock.eggs === 'number') ? stock.eggs : 0;
   if (d.stockLog) stockLog = d.stockLog;
   if (d.custLedger) custLedger = sanitizeCustLedger(d.custLedger);
   if (d.partySales) partySales = sanitizePartySales(d.partySales);
@@ -143,7 +159,10 @@ async function _saveWithRetry(payload, key, attempt, opts) {
 function _writeNow(key, payload, opts) {
   const doWrite = () => {
     if (IS_ELECTRON) {
-      return _saveWithRetry(payload, key, 0, opts).then(_reportSaveOutcome);
+      return _saveWithRetry(payload, key, 0, opts).then(res => {
+        if (res && res.ok !== false && payload && Array.isArray(payload.orders)) _sqliteBaseReady = true;
+        return _reportSaveOutcome(res);
+      });
     } else if (IS_PYTHON_APP) {
       return fetch('/api/save', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })
         .then(r => r.ok ? { ok: true } : { ok: false, error: 'HTTP ' + r.status })
@@ -190,6 +209,7 @@ function _writeLocalStorage() {
 }
 
 function svQuiet(opts) {
+  _lastObservedStockEggs = (stock && typeof stock.eggs === 'number') ? stock.eggs : 0;
   const mergedOpts = Object.assign({ skipOutbox: true }, opts || {});
   if (IS_ELECTRON || IS_PYTHON_APP) {
     _pendingKey = currentAccountKey;
@@ -207,13 +227,17 @@ function svQuiet(opts) {
 // Durable immediate save: commits business data + sync_outbox atomically
 // to SQLite BEFORE resolving, so callers never confirm/print until durable.
 async function svNow(opts) {
+  touchStockUpdatedAtIfChanged();
   if (typeof SyncQueue !== 'undefined') SyncQueue.markDirty();
   if (IS_ELECTRON || IS_PYTHON_APP) {
     if (_saveTimer) { clearTimeout(_saveTimer); _saveTimer = null; }
     _savePending = false;
     _pendingKey = null;
     if (currentAccountKey) {
-      return await _writeNow(currentAccountKey, buildPayload(), opts || {});
+      // On hot order-create path with initialized SQLite DB, avoid copying/writing
+      // all historical orders over IPC — pass tiny orderFast payload directly.
+      const payload = (opts && opts.orderFast && _sqliteBaseReady && orders.length > 1) ? {} : buildPayload();
+      return await _writeNow(currentAccountKey, payload, opts || {});
     }
     return { ok: true };
   }
@@ -222,6 +246,7 @@ async function svNow(opts) {
 }
 
 function sv() {
+  touchStockUpdatedAtIfChanged();
   if (IS_ELECTRON || IS_PYTHON_APP) {
     _pendingKey = currentAccountKey; // cheap — just the string, not the payload
     if (_savePending) return; // a timer is already scheduled; it'll build the payload fresh when it fires

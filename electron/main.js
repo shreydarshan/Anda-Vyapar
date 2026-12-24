@@ -622,11 +622,8 @@ function runSinglePrintAttempt(html, printerName, showDialog) {
 
 // Render receipt HTML in the pre-warmed hidden window and print immediately
 // ONLY when the printer is physically online/connected.
-// - Checks readiness via warm PowerShell worker (~30ms): if offline, skips
-//   immediately with zero spooler job created and reports Printer offline.
-// - When back online, automatically clears any permanently errored job from
-//   an earlier failure so new slips never require manual queue cancellation,
-//   while allowing a single interrupted mid-cut slip to finish on power return.
+// Overlaps loading the HTML receipt in _sharedPrintWin with the printer
+// readiness check so low-end laptops have zero sequential wait.
 ipcMain.handle(
   'av-print-receipt',
   (event, html, printerName, showDialog) => {
@@ -637,33 +634,83 @@ ipcMain.handle(
         return { ok: false, interrupted: true, error: res.error || 'Printing interrupted' };
       }
 
-      const prep = await printerSpooler.preparePrinterFast(printerName, {
+      const printWin = ensurePrintWindow();
+      const loadAndMeasurePromise = new Promise(resolve => {
+        let done = false;
+        const t = setTimeout(() => {
+          if (done) return;
+          done = true;
+          try { if (!printWin.isDestroyed()) printWin.destroy(); } catch (e) {}
+          resolve({ ok: false, timedOut: true, error: 'Print timed out' });
+        }, 8000);
+        const finish = r => { if (done) return; done = true; clearTimeout(t); resolve(r); };
+        const onFail = () => finish({ ok: false, error: 'Failed to render receipt' });
+        const onFinish = async () => {
+          let pageSize = null;
+          try {
+            const contentPx = await printWin.webContents.executeJavaScript('document.body.scrollHeight');
+            const widthMatch = html.match(/html,body\{[^}]*width:([\d.]+)mm/);
+            const widthMm = widthMatch ? parseFloat(widthMatch[1]) : 80;
+            const contentMm = typeof contentPx === 'number' && contentPx > 0 ? contentPx * 25.4 / 96 : 150;
+            const heightMm = Math.min(1500, Math.max(30, contentMm + 5));
+            pageSize = { width: Math.round(widthMm * 1000), height: Math.round(heightMm * 1000) };
+          } catch (e) {}
+          finish({ ok: true, pageSize });
+        };
+        printWin.webContents.once('did-fail-load', onFail);
+        printWin.webContents.once('did-finish-load', onFinish);
+        printWin.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html)).catch(() => {
+          finish({ ok: false, error: 'Failed to load receipt' });
+        });
+      });
+
+      const prepPromise = printerSpooler.preparePrinterFast(printerName, {
         getPrinters: async () => {
           if (!mainWindow || mainWindow.isDestroyed()) return [];
           return await mainWindow.webContents.getPrintersAsync();
         }
       });
+
+      const [prep, loaded] = await Promise.all([prepPromise, loadAndMeasurePromise]);
       if (!prep || !prep.ready) {
-        return {
-          ok: false,
-          unavailable: true,
-          error: (prep && prep.reason) || 'Printer offline'
-        };
+        return { ok: false, unavailable: true, error: (prep && prep.reason) || 'Printer offline' };
+      }
+      if (!loaded || !loaded.ok) {
+        return { ok: false, interrupted: true, timedOut: !!(loaded && loaded.timedOut), error: (loaded && loaded.error) || 'Print failed' };
       }
 
       const targetName = prep.printerName || printerName;
-      const attempt = await runSinglePrintAttempt(html, targetName, false);
-      if (attempt.cancelled) return attempt;
-      if (!attempt.ok) {
-        return {
-          ok: false,
-          interrupted: true,
-          timedOut: !!attempt.timedOut,
-          error: attempt.error || 'Printing interrupted'
-        };
-      }
+      const opts = {
+        silent: true,
+        printBackground: true,
+        margins: { marginType: 'custom', top: 0, bottom: 0, left: 0, right: 0 }
+      };
+      if (loaded.pageSize) opts.pageSize = loaded.pageSize;
+      if (targetName) opts.deviceName = targetName;
 
-      return { ok: true, verified: true, sentToPrinter: true };
+      return await new Promise(resolve => {
+        let done = false;
+        const t = setTimeout(() => {
+          if (done) return;
+          done = true;
+          try { if (!printWin.isDestroyed()) printWin.destroy(); } catch (e) {}
+          resolve({ ok: false, timedOut: true, interrupted: true, error: 'Print timed out' });
+        }, 8000);
+        try {
+          printWin.webContents.print(opts, (success, reason) => {
+            if (done) return;
+            done = true;
+            clearTimeout(t);
+            if (success) resolve({ ok: true, verified: true, sentToPrinter: true });
+            else resolve({ ok: false, interrupted: true, cancelled: reason === 'cancelled', error: reason || 'Printing interrupted' });
+          });
+        } catch (e) {
+          if (done) return;
+          done = true;
+          clearTimeout(t);
+          resolve({ ok: false, interrupted: true, error: e.message || 'Printing interrupted' });
+        }
+      });
     });
     _printQueue = task.catch(() => {});
     return task;

@@ -698,9 +698,113 @@ function migrateFromJsonIfNeeded(accountsDir, backupDir, accountKey) {
   };
 }
 
+function saveOrderFastTx(db, fast) {
+  const o = fast && fast.order;
+  if (!o || typeof o !== 'object') return false;
+  const hasBase = db.prepare("SELECT 1 FROM meta WHERE key = 'updated_at'").get();
+  if (!hasBase) return false;
+
+  const setMeta = db.prepare('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)');
+  setMeta.run('counter', String(safeNum(fast.counter)));
+  setMeta.run('updated_at', String(Date.now()));
+  if (fast.lang) setMeta.run('lang', String(fast.lang));
+
+  db.prepare('UPDATE stock SET eggs = ? WHERE id = 1').run(Math.max(0, Math.round(safeNum(fast.stockEggs))));
+
+  db.prepare(`
+    INSERT OR REPLACE INTO orders
+      (id, cname, cphone, total_eggs, total_amt, boxes, trays, pieces, paid, is_udhar, payment_mode, cash_amt, online_amt, udhar_amt, ts, iso_date, edit_history_json, sync_uid, created_at_iso)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    safeNum(o.id),
+    String(o.cname || 'Walk-in'),
+    String(o.cphone || ''),
+    Math.round(safeNum(o.totalEggs)),
+    safeNum(o.totalAmt),
+    Math.round(safeNum(o.boxes)),
+    Math.round(safeNum(o.trays)),
+    Math.round(safeNum(o.pieces)),
+    o.paid ? 1 : 0,
+    o.isUdhar ? 1 : 0,
+    String(o.paymentMode || (o.isUdhar ? 'udhar' : 'cash')),
+    safeNum(o.cashAmt),
+    safeNum(o.onlineAmt),
+    safeNum(o.udharAmt),
+    String(o.ts || ''),
+    String(o.isoDate || ''),
+    Array.isArray(o.editHistory) ? JSON.stringify(o.editHistory) : null,
+    o.syncUid ? String(o.syncUid) : null,
+    o.createdAtIso ? String(o.createdAtIso) : null
+  );
+
+  db.prepare('DELETE FROM order_items WHERE order_id = ?').run(safeNum(o.id));
+  const insItem = db.prepare('INSERT INTO order_items (id, order_id, type, qty, eggs, ur, amt) VALUES (?, ?, ?, ?, ?, ?, ?)');
+  const items = Array.isArray(o.items) ? o.items : [];
+  for (let idx = 0; idx < items.length; idx++) {
+    const it = items[idx];
+    if (!it) continue;
+    insItem.run(safeNum(it.id) || (idx + 1), safeNum(o.id), String(it.type || 'piece'), Math.round(safeNum(it.qty)), Math.round(safeNum(it.eggs)), safeNum(it.ur), safeNum(it.amt));
+  }
+
+  if (fast.stockLogEntry && typeof fast.stockLogEntry === 'object') {
+    const l = fast.stockLogEntry;
+    const minRow = db.prepare('SELECT COALESCE(MIN(id), 1) AS m FROM stock_log').get();
+    const nextMinId = safeNum(minRow && minRow.m) - 1;
+    db.prepare(`
+      INSERT INTO stock_log (id, ts, iso_date, type, boxes, trays, pieces, note, cloud_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      nextMinId,
+      String(l.ts || ''),
+      String(l.isoDate || ''),
+      l.type === 'OUT' ? 'OUT' : 'IN',
+      Math.round(safeNum(l.boxes)),
+      Math.round(safeNum(l.trays)),
+      Math.round(safeNum(l.pieces)),
+      String(l.note || ''),
+      l._cloudId ? String(l._cloudId) : null
+    );
+  }
+
+  if (fast.udharCustomer && fast.udharCustomer.name) {
+    const uc = fast.udharCustomer;
+    db.prepare('INSERT OR REPLACE INTO udhar_accounts (customer_name, total) VALUES (?, ?)').run(String(uc.name), safeNum(uc.total));
+    if (uc.entry) {
+      const e = uc.entry;
+      const minU = db.prepare('SELECT COALESCE(MIN(id), 1) AS m FROM udhar_entries').get();
+      db.prepare(`
+        INSERT INTO udhar_entries (id, customer_name, order_id, party_sale_id, amt, item_desc, boxes, trays, pieces, total_eggs, ts, settled, cloud_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        safeNum(minU && minU.m) - 1,
+        String(uc.name),
+        e.orderId != null ? safeNum(e.orderId) : null,
+        e.partySaleId != null ? safeNum(e.partySaleId) : null,
+        safeNum(e.amt),
+        String(e.itemDesc || ''),
+        Math.round(safeNum(e.boxes)),
+        Math.round(safeNum(e.trays)),
+        Math.round(safeNum(e.pieces)),
+        Math.round(safeNum(e.totalEggs)),
+        String(e.ts || ''),
+        e.settled ? 1 : 0,
+        e._cloudId ? String(e._cloudId) : null
+      );
+    }
+  }
+  return true;
+}
+
 function saveWorkspaceAtomic(accountsDir, accountKey, payload, opts = {}) {
   const db = getDb(accountsDir, accountKey);
   const tx = db.transaction(() => {
+    if (opts.orderFast && !opts.isReset && saveOrderFastTx(db, opts.orderFast)) {
+      if (!opts.skipOutbox) {
+        db.prepare('INSERT INTO sync_outbox (op_type, entity_type, entity_id, payload_json, created_at) VALUES (?, ?, ?, ?, ?)')
+          .run(opts.opType || 'create', opts.entityType || 'order', opts.entityId != null ? String(opts.entityId) : null, null, Date.now());
+      }
+      return;
+    }
     if (!opts.isReset && !opts.allowShrink) {
       const existingOrdIds = db.prepare('SELECT id FROM orders').all().map(r => r.id);
       const nextOrdIds = new Set((Array.isArray(payload.orders) ? payload.orders : []).map(o => safeNum(o.id)));

@@ -501,7 +501,8 @@ const SyncService = (function () {
           partySales: partySales || [],
           orderPay,
           custPayments,
-          stockEggs: (stock && typeof stock.eggs === 'number') ? stock.eggs : 0
+          stockEggs: (stock && typeof stock.eggs === 'number') ? stock.eggs : 0,
+          stockUpdatedAt: typeof getStockUpdatedAt === 'function' ? getStockUpdatedAt() : 0
         }),
         is_payment: true
       };
@@ -788,6 +789,8 @@ const SyncService = (function () {
     nextUdhar = sanitizeUdhar(nextUdhar);
     nextCustLedger = sanitizeCustLedger(nextCustLedger);
 
+    const hasExplicitStockMeta = !!(syncMeta && typeof syncMeta.stockEggs === 'number' && Number(syncMeta.stockUpdatedAt) > 0);
+    const cloudStockUpdatedAt = (syncMeta && Number(syncMeta.stockUpdatedAt)) || 0;
     const authoritativeStockEggs = (syncMeta && typeof syncMeta.stockEggs === 'number')
       ? Math.max(0, syncMeta.stockEggs)
       : Math.max(0, eggTotal);
@@ -800,6 +803,8 @@ const SyncService = (function () {
       counter: maxLocalId,
       udhar: nextUdhar,
       stockEggs: authoritativeStockEggs,
+      hasExplicitStockMeta,
+      stockUpdatedAt: cloudStockUpdatedAt,
       stockLog: nextStockLog,
       custLedger: nextCustLedger,
       partySales: nextPartySales,
@@ -863,7 +868,8 @@ const SyncService = (function () {
           partySales: partySales || [],
           orderPay,
           custPayments,
-          stockEggs: (stock && typeof stock.eggs === 'number') ? stock.eggs : 0
+          stockEggs: (stock && typeof stock.eggs === 'number') ? stock.eggs : 0,
+          stockUpdatedAt: typeof getStockUpdatedAt === 'function' ? getStockUpdatedAt() : 0
         }),
         is_payment: true
       });
@@ -1099,9 +1105,14 @@ const SyncService = (function () {
       const tb = Date.parse(localTsToIso(b.ts, b.isoDate) || '') || 0;
       return tb - ta;
     });
-    if (!isDirty && typeof snap.stockEggs === 'number') {
+    // Strict stock protection: ONLY adopt cloud stock.eggs when clean AND
+    // cloud carries an explicitly timestamped stockUpdatedAt newer than local.
+    // Never replace local stock with historical stock_transactions sums (4,582 boxes).
+    const localStockAt = typeof getStockUpdatedAt === 'function' ? getStockUpdatedAt() : 0;
+    if (!isDirty && snap.hasExplicitStockMeta && snap.stockUpdatedAt > localStockAt) {
       stock = { eggs: Math.max(0, snap.stockEggs) };
-    } else if (addedEggsDelta !== 0) {
+      try { localStorage.setItem('av4_stock_at_' + currentAccountKey, String(snap.stockUpdatedAt)); } catch (e) {}
+    } else if (snap.hasExplicitStockMeta && isDirty && addedEggsDelta !== 0) {
       stock = { eggs: Math.max(0, (stock && typeof stock.eggs === 'number' ? stock.eggs : 0) + addedEggsDelta) };
     }
 

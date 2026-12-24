@@ -363,18 +363,35 @@ function placeOrder() {
       };
       orders.unshift(o); // local commit — this line IS the atomic save point
       document.getElementById('order-count').textContent = orders.length;
+      const prevStockEggs = stock.eggs;
       deductStock(totalEggs, counter, cn);
+      const addedStockEntry = (prevStockEggs > 0 && stockLog[0]) ? stockLog[0] : null;
       const udharPortion = payInfo.udharAmt != null ? payInfo.udharAmt : (payInfo.isUdhar ? totalAmt : 0);
+      let udharFast = null;
       if (payInfo.isUdhar && udharPortion > 0 && cn) {
         if (!udhar[cn]) udhar[cn] = { entries: [], total: 0, settlements: [] };
         const iDesc = o.items.map(it => formatIndianNumber(it.qty) + ' ' + tName(it.type)).join(', ');
-        udhar[cn].entries.unshift({ orderId: counter, amt: udharPortion, itemDesc: iDesc, boxes: bd.boxes, trays: bd.trays, pieces: bd.pieces, totalEggs, ts: o.ts, settled: false });
+        const uEnt = { orderId: counter, amt: udharPortion, itemDesc: iDesc, boxes: bd.boxes, trays: bd.trays, pieces: bd.pieces, totalEggs, ts: o.ts, settled: false };
+        udhar[cn].entries.unshift(uEnt);
         udhar[cn].total += udharPortion;
+        udharFast = { name: cn, total: udhar[cn].total, entry: uEnt };
         updUdharCount(); refreshUdharDatalist();
       }
       // Durable local commit (data + sync_outbox) BEFORE confirming or printing.
       if (typeof svNow === 'function') {
-        const saveRes = await svNow({ opType: 'create', entityType: 'order', entityId: counter });
+        const saveRes = await svNow({
+          opType: 'create',
+          entityType: 'order',
+          entityId: counter,
+          orderFast: {
+            order: o,
+            counter,
+            lang,
+            stockEggs: stock.eggs,
+            stockLogEntry: addedStockEntry,
+            udharCustomer: udharFast
+          }
+        });
         if (saveRes && saveRes.ok === false) {
           toast((lang === 'hi' ? 'लोकल सेव विफल — प्रिंट रद्द: ' : 'Local save failed — order not confirmed: ') + (saveRes.error || ''), 'te');
           return;
