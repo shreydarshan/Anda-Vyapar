@@ -71,7 +71,12 @@ async function handleBillPrinting(o){
   scheduleSlipAutoClose(4500);
   // Plain browser builds show the receipt preview on Place Order without
   // popping up Chrome/Brave's Print/PDF dialog; manual Print button still prints.
-  if (!IS_ELECTRON) return;
+  if (!IS_ELECTRON) {
+    toast(lang === 'hi'
+      ? 'बिल सेव हुआ। प्रिंटर उपलब्ध नहीं — तैयार होने पर Print दबाएं।'
+      : 'Bill saved. Printer unavailable — use Print when ready', 'ti');
+    return;
+  }
   if (window.electronAPI && window.electronAPI.printReceipt) {
     await printModalSlip();
     return;
@@ -88,7 +93,12 @@ async function handleBillPrinting(o){
 
 async function handlePartySalePrinting(s){
   openPartySlipModal(s);
-  if (!IS_ELECTRON) return;
+  if (!IS_ELECTRON) {
+    toast(lang === 'hi'
+      ? 'पार्टी बिक्री सेव हुई। प्रिंटर उपलब्ध नहीं — तैयार होने पर Print दबाएं।'
+      : 'Bill saved. Printer unavailable — use Print when ready', 'ti');
+    return;
+  }
   if (window.electronAPI && window.electronAPI.printReceipt) {
     await printModalSlip();
     return;
@@ -357,8 +367,8 @@ async function doPrint(html){
         toast(lang==='hi'?'प्रिंट रद्द किया गया':'Print cancelled','ti');
       } else if (res && res.unavailable) {
         toast(lang==='hi'
-          ? 'बिल सेव हुआ। प्रिंटर ऑफ़लाइन है — तैयार होने पर Print दबाएं।'
-          : 'Bill saved. Printer offline — use Print when ready', 'ti');
+          ? 'बिल सेव हुआ। प्रिंटर उपलब्ध नहीं — तैयार होने पर Print दबाएं।'
+          : 'Bill saved. Printer unavailable — use Print when ready', 'ti');
       } else {
         toast(lang==='hi'
           ? 'बिल सेव हुआ। प्रिंटिंग बीच में रुक गई'
