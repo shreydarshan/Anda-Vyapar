@@ -97,7 +97,10 @@ const PrinterSettings = (function () {
   // so powered-off, USB-disconnected, paper-out, or errored printers are
   // detected BEFORE any print job is submitted.
   async function isReady() {
-    if (!IS_ELECTRON || !window.electronAPI) return false;
+    // Plain browser builds use window.print() (OS print dialog) — never block
+    // them with an Electron-only hardware pre-check.
+    if (!IS_ELECTRON) return true;
+    if (!window.electronAPI) return false;
     try {
       if (typeof window.electronAPI.checkPrinterReady === 'function') {
         const res = await window.electronAPI.checkPrinterReady(shop.selectedPrinter || undefined);
