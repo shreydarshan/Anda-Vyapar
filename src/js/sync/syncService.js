@@ -769,7 +769,7 @@ const SyncService = (function () {
       if (row.type === 'purchase') eggTotal += row.eggs; else eggTotal -= row.eggs;
       const bd = eggBD(row.eggs);
       return { ts, isoDate, type: row.type === 'purchase' ? 'IN' : 'OUT', boxes: bd.boxes, trays: bd.trays, pieces: bd.pieces, note: row.reference || '', _cloudId: row.id, _ms: rowDate.getTime() };
-    }).sort((a, b) => b._ms - a._ms).map(({ _ms, ...rest }) => rest);
+    }).sort((a, b) => (b._ms - a._ms) || (_stockLogOrderNum(b.note) - _stockLogOrderNum(a.note))).map(({ _ms, ...rest }) => rest);
 
     let nextCustLedger = {};
     const custPayMap = (syncMeta && syncMeta.custPayments) || {};
@@ -1100,11 +1100,7 @@ const SyncService = (function () {
       addedEggsDelta += (l.type === 'IN' ? eggs : -eggs);
     });
     if (fpStockUpdated) saveFingerprints(fpLocal);
-    stockLog.sort((a, b) => {
-      const ta = Date.parse(localTsToIso(a.ts, a.isoDate) || '') || 0;
-      const tb = Date.parse(localTsToIso(b.ts, b.isoDate) || '') || 0;
-      return tb - ta;
-    });
+    if (typeof sortStockLogDesc === 'function') sortStockLogDesc(stockLog);
     // Strict stock protection: ONLY adopt cloud stock.eggs when clean AND
     // cloud carries an explicitly timestamped stockUpdatedAt newer than local.
     // Never replace local stock with historical stock_transactions sums (4,582 boxes).

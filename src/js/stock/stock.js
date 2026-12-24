@@ -149,6 +149,7 @@ function toggleStockLogHistory(idx) {
 function renderStockLog() {
   const em = document.getElementById('stk-log-empty'), wrap = document.getElementById('stk-log-wrap');
   if (!stockLog.length) { em.style.display = 'block'; wrap.style.display = 'none'; return; }
+  if (typeof sortStockLogDesc === 'function') sortStockLogDesc(stockLog);
   em.style.display = 'none'; wrap.style.display = 'block';
   let fl = stockLog;
   if (stockLogType !== 'all') fl = fl.filter(l => l.type === stockLogType);

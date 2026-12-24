@@ -747,3 +747,36 @@ function debounce(fn, wait) {
     t = setTimeout(() => fn.apply(this, args), wait || 200);
   };
 }
+
+function _stockLogOrderNum(note) {
+  const m = /#(\d+)/.exec(String(note || ''));
+  return m ? parseInt(m[1], 10) : 0;
+}
+
+function _stockLogTimeMs(l) {
+  if (!l) return 0;
+  if (l.ts) {
+    const m = /^(\d{1,2})\/(\d{1,2})\/(\d{4}),?\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(am|pm)?/i.exec(String(l.ts).trim());
+    if (m) {
+      let hh = parseInt(m[4], 10);
+      const ap = (m[7] || '').toLowerCase();
+      if (ap === 'pm' && hh < 12) hh += 12;
+      else if (ap === 'am' && hh === 12) hh = 0;
+      const d = new Date(parseInt(m[3], 10), parseInt(m[2], 10) - 1, parseInt(m[1], 10), hh, parseInt(m[5], 10), parseInt(m[6] || '0', 10));
+      if (!isNaN(d.getTime())) return d.getTime();
+    }
+  }
+  if (l.isoDate && /^\d{4}-\d{2}-\d{2}$/.test(l.isoDate)) return Date.parse(l.isoDate + 'T12:00:00Z') || 0;
+  return 0;
+}
+
+// Sort stock log newest-first, using Order # descending as a deterministic
+// tie-breaker when batched cloud rows share the same timestamp.
+function sortStockLogDesc(arr) {
+  if (!Array.isArray(arr) || arr.length < 2) return arr;
+  return arr.sort((a, b) => {
+    const ta = _stockLogTimeMs(a), tb = _stockLogTimeMs(b);
+    if (tb !== ta) return tb - ta;
+    return _stockLogOrderNum(b && b.note) - _stockLogOrderNum(a && a.note);
+  });
+}
