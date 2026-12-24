@@ -648,11 +648,11 @@ ipcMain.handle(
             return { ok: false, unavailable: true, error: 'Printer not found' };
           }
           targetName = target.name;
-          // Fast (~25ms) pre-print cleanup on the target receipt printer so an
-          // errored job left by an earlier light cut never blocks the next slip,
-          // even when Windows still reports target.status === 0.
+          // Fast (~25ms) pre-print cleanup on the target receipt printer: cancels
+          // any leftover offline/errored Anda Vyapar job before submitting a new
+          // receipt so old skipped slips can never print later.
           if (process.platform === 'win32') {
-            await printerSpooler.clearErroredJobsFast(targetName);
+            await printerSpooler.clearErroredJobsFast(targetName, 0);
           }
           if (typeof target.status === 'number' && target.status !== 0) {
             await printerSpooler.cancelAppJobs(targetName);
@@ -668,7 +668,7 @@ ipcMain.handle(
       const attempt = await runSinglePrintAttempt(html, targetName, false);
       if (attempt.cancelled) return attempt;
       if (!attempt.ok) {
-        printerSpooler.clearErroredJobsFast(targetName).catch(() => {});
+        printerSpooler.clearErroredJobsFast(targetName, 0).catch(() => {});
         return {
           ok: false,
           interrupted: true,
@@ -677,15 +677,16 @@ ipcMain.handle(
         };
       }
 
-      // Non-blocking background check: if power/USB drops right after Windows
-      // accepts the job, cancel ONLY the stalled/errored job so it never
-      // blocks future slips or requires opening Windows Printer Queue.
+      // Non-blocking background check: if the printer is powered off or
+      // disconnected, the job will still be sitting unprinted in the spooler
+      // after 2s / 4s — cancel ONLY our job so it NEVER prints later when the
+      // printer comes back online.
       setTimeout(() => {
-        printerSpooler.clearErroredJobsFast(targetName).catch(() => {});
-      }, 2000);
+        printerSpooler.clearErroredJobsFast(targetName, 1.8).catch(() => {});
+      }, 2200);
       setTimeout(() => {
-        printerSpooler.clearErroredJobsFast(targetName).catch(() => {});
-      }, 5000);
+        printerSpooler.clearErroredJobsFast(targetName, 3.5).catch(() => {});
+      }, 4500);
 
       return { ok: true, verified: false, sentToPrinter: true };
     });

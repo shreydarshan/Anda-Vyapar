@@ -319,17 +319,26 @@ async function cancelAppJobs(printerName, jobIds, deps) {
 }
 
 /**
- * Fast (~25ms) pre-print cleanup on the target receipt printer ONLY:
- * checks Get-PrintJob without scanning Win32_PnPEntity, and removes any
- * errored/stuck job so a previous light-cut slip never blocks the next bill.
+ * Fast (~25ms) spooler cleanup on the target receipt printer ONLY:
+ * - When maxAgeSec === 0 (pre-print): cancels ANY existing Anda Vyapar / errored
+ *   job still sitting in the queue so stale offline/failed slips never print later.
+ * - When maxAgeSec > 0 (post-print background check): cancels any errored job or
+ *   any Anda Vyapar job still unprinted after maxAgeSec seconds (meaning the
+ *   printer is powered off, disconnected, or stalled).
  */
-async function clearErroredJobsFast(printerName, deps) {
+async function clearErroredJobsFast(printerName, maxAgeSec, deps) {
+  if (typeof maxAgeSec === 'object' && maxAgeSec !== null) {
+    deps = maxAgeSec;
+    maxAgeSec = 0;
+  }
+  const ageSec = typeof maxAgeSec === 'number' ? maxAgeSec : 0;
   const platform = (deps && deps.platform) || process.platform;
   if (platform !== 'win32' || !printerName) return [];
   const execPs = (deps && deps.execPs) || defaultExecPs;
   const ps = [
     "$ErrorActionPreference = 'SilentlyContinue';",
     '$pn = $env:AV_PRINTER_NAME;',
+    '$age = [double]$env:AV_MAX_AGE_SEC;',
     '$jobs = @(Get-PrintJob -PrinterName $pn);',
     'if ($jobs.Count -eq 0) { @{ cancelled = @() } | ConvertTo-Json -Compress; return }',
     '$cancelled = @();',
@@ -337,7 +346,7 @@ async function clearErroredJobsFast(printerName, deps) {
     '  $dn = if ($null -ne $j.DocumentName) { ([string]$j.DocumentName).Trim() } else { "" };',
     '  $isOurs = ($dn.StartsWith("Anda Vyapar") -or $dn.StartsWith("Bill #") -or $dn.StartsWith("Party -") -or $dn.StartsWith("Printer Test") -or $dn.StartsWith("data:text/html"));',
     '  $isErrored = ([string]$j.JobStatus -match "Error|Offline|Blocked|PaperOut|Paused|Deleting|Restart|Intervention|Retained");',
-    '  $isOld = ($j.SubmittedTime -lt (Get-Date).AddSeconds(-6));',
+    '  $isOld = ($age -le 0) -or ($j.SubmittedTime -lt (Get-Date).AddSeconds(-$age));',
     '  if ($isErrored -or ($isOurs -and $isOld)) {',
     '    Remove-PrintJob -PrinterName $pn -ID $j.Id -Confirm:$false;',
     '    $cancelled += $j.Id;',
@@ -348,7 +357,7 @@ async function clearErroredJobsFast(printerName, deps) {
     '}',
     '@{ cancelled = $cancelled } | ConvertTo-Json -Compress'
   ].join(' ');
-  const res = await execPs(ps, { AV_PRINTER_NAME: printerName }, 1200);
+  const res = await execPs(ps, { AV_PRINTER_NAME: printerName, AV_MAX_AGE_SEC: String(ageSec) }, 1200);
   try {
     const parsed = res.ok && res.stdout ? JSON.parse(res.stdout) : null;
     return (parsed && Array.isArray(parsed.cancelled)) ? parsed.cancelled : [];
