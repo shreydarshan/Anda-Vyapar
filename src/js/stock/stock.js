@@ -71,7 +71,7 @@ function deductStock(totalEggs, orderId, cname) {
 let stkLogEditCtx = null;
 function openEditStockLogEntry(idx) {
   const l = stockLog[idx];
-  if (!l || l.source !== 'manual') return;
+  if (!l) return;
   stkLogEditCtx = idx;
   document.getElementById('edsl-type').value = l.type;
   setCommaInputVal('edsl-box', l.boxes || '');
@@ -127,6 +127,24 @@ function saveEditStockLogEntry() {
   toast(lang === 'hi' ? 'एंट्री अपडेट की गई' : 'Entry updated', 'ts');
 }
 
+async function deleteStockLogEntry(idx) {
+  const l = stockLog[idx];
+  if (!l) return;
+  const ok = await showConfirm(lang === 'hi'
+    ? 'यह स्टॉक लॉग एंट्री हटाएं? स्टॉक बैलेंस अपडेट हो जाएगा।'
+    : 'Delete this stock log entry? Stock balance will be adjusted.');
+  if (!ok) return;
+  const eggs = safeNum(l.boxes) * BE + safeNum(l.trays) * TE + safeNum(l.pieces);
+  const effect = (l.type === 'IN' ? 1 : -1) * eggs;
+  stock.eggs = Math.min(MAX_STOCK_EGGS, Math.max(0, stock.eggs - effect));
+  if (l._cloudId && typeof SyncQueue !== 'undefined' && typeof SyncQueue.addTombstone === 'function') {
+    SyncQueue.addTombstone('stock', l._cloudId);
+  }
+  stockLog.splice(idx, 1);
+  renderStock(); renderStockLog(); svSync();
+  toast(lang === 'hi' ? 'एंट्री हटाई गई' : 'Entry deleted', 'ti');
+}
+
 function renderStock() {
   const bd = eggBD(stock.eggs);
   // Compact + expandable (spec: no number may overflow its card, but
@@ -172,7 +190,6 @@ function renderStockLog() {
       // by editing that source record instead — editing the derived log
       // line directly here would silently desync it from the record
       // that actually produced it.
-      const canEdit = l.source === 'manual';
       const realIdxAttr = realIdx;
       const hasHist = Array.isArray(l.editHistory) && l.editHistory.length;
       const editedBadge = hasHist ? ` <span class="badge" style="background:var(--s2);color:var(--t2);cursor:pointer;font-size:9px" title="${lang==='hi'?'बदलाव देखें':'View changes'}" onclick="toggleStockLogHistory(${realIdxAttr})">✎</span>` : '';
@@ -187,7 +204,7 @@ function renderStockLog() {
     <td><strong>${formatIndianNumber(l.boxes || 0)}</strong></td>
     <td><strong>${formatIndianNumber(l.trays || 0)}</strong></td>
     <td><strong>${formatIndianNumber(l.pieces || 0)}</strong></td>
-    <td>${canEdit ? `<button class="ib ib-blu" onclick="openEditStockLogEntry(${realIdx})" title="Edit">✎</button>` : ''}</td>
+    <td style="white-space:nowrap"><button class="ib ib-blu" onclick="openEditStockLogEntry(${realIdx})" title="Edit">✎</button> <button class="ib ib-red" onclick="deleteStockLogEntry(${realIdx})" title="Delete">✕</button></td>
   </tr>${histRow}`;
     }).join('');
   renderStockLogPager(fl.length);
