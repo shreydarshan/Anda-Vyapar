@@ -69,10 +69,10 @@ function openPartySlipModal(s){
 async function handleBillPrinting(o){
   openSlipModal(o); // always show the receipt for confirmation
   scheduleSlipAutoClose(4500);
-  // In Electron, av-print-receipt performs the physical readiness check
-  // (preparePrinterForPrint) once right before printing — avoiding a duplicate
-  // PowerShell round-trip while still skipping unavailable printers cleanly.
-  if (IS_ELECTRON && window.electronAPI && window.electronAPI.printReceipt) {
+  // Plain browser builds show the receipt preview on Place Order without
+  // popping up Chrome/Brave's Print/PDF dialog; manual Print button still prints.
+  if (!IS_ELECTRON) return;
+  if (window.electronAPI && window.electronAPI.printReceipt) {
     await printModalSlip();
     return;
   }
@@ -88,7 +88,8 @@ async function handleBillPrinting(o){
 
 async function handlePartySalePrinting(s){
   openPartySlipModal(s);
-  if (IS_ELECTRON && window.electronAPI && window.electronAPI.printReceipt) {
+  if (!IS_ELECTRON) return;
+  if (window.electronAPI && window.electronAPI.printReceipt) {
     await printModalSlip();
     return;
   }
