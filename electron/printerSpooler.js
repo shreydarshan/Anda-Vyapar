@@ -437,6 +437,21 @@ async function verifyAndCleanupAfterPrint(printerName, opts, deps) {
   return { ok: true, verified: true };
 }
 
+async function cleanupStalledAppJobs(printerName, deps) {
+  const platform = (deps && deps.platform) || process.platform;
+  if (platform !== 'win32') return [];
+  const snap = await queryWin32PrinterSnapshot(printerName, deps);
+  if (!snap || !snap.found) return [];
+  const evalState = evaluateWin32Snapshot(snap);
+  const appJobs = (snap.jobs || []).filter(j => isAppOwnedJob(j.DocumentName));
+  if (!appJobs.length) return [];
+  const shouldCancel = !evalState.ready
+    ? appJobs
+    : appJobs.filter(j => isJobBlockedOrErrored(j.JobStatus) || !isJobActivelyPrinting(j.JobStatus));
+  if (!shouldCancel.length) return [];
+  return await cancelAppJobs(snap.printer.Name, shouldCancel.map(j => j.Id), deps);
+}
+
 module.exports = {
   APP_JOB_PREFIX,
   prewarm,
@@ -446,6 +461,7 @@ module.exports = {
   evaluateWin32Snapshot,
   queryWin32PrinterSnapshot,
   cancelAppJobs,
+  cleanupStalledAppJobs,
   preparePrinterForPrint,
   verifyAndCleanupAfterPrint
 };

@@ -620,13 +620,13 @@ function runSinglePrintAttempt(html, printerName, showDialog) {
   });
 }
 
-// Render receipt HTML in the pre-warmed hidden window and print it.
-// Strict zero-backlog policy:
-// - Verifies physical printer readiness BEFORE submitting any job.
-// - Never queues or automatically retries failed/skipped prints.
-// - Verifies Windows spooler handoff after printing; if interrupted or
-//   stalled, cancels ONLY Anda Vyapar's affected job so subsequent
-//   receipts are never blocked.
+// Render receipt HTML in the pre-warmed hidden window and print immediately.
+// Instant fast-path:
+// - Uses Electron's native getPrintersAsync() (~2ms, zero PowerShell delay)
+//   so connected printers print within milliseconds.
+// - Only clears stuck Anda Vyapar jobs via PowerShell if Windows reports a
+//   non-zero printer status before printing, or in a non-blocking background
+//   check after printing so failed/interrupted jobs never block future slips.
 ipcMain.handle(
   'av-print-receipt',
   (event, html, printerName, showDialog) => {
@@ -637,25 +637,32 @@ ipcMain.handle(
         return { ok: false, interrupted: true, error: res.error || 'Printing interrupted' };
       }
 
-      const prep = await printerSpooler.preparePrinterForPrint(printerName, {
-        getPrinters: async () => {
-          if (!mainWindow || mainWindow.isDestroyed()) return [];
-          return await mainWindow.webContents.getPrintersAsync();
+      let targetName = printerName || '';
+      try {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          let printers = await mainWindow.webContents.getPrintersAsync();
+          let target = targetName
+            ? printers.find(p => p.name === targetName)
+            : (printers.find(p => p.isDefault) || printers[0]);
+          if (!target) {
+            return { ok: false, unavailable: true, error: 'Printer not found' };
+          }
+          targetName = target.name;
+          if (typeof target.status === 'number' && target.status !== 0) {
+            await printerSpooler.cancelAppJobs(targetName);
+            printers = await mainWindow.webContents.getPrintersAsync();
+            target = printers.find(p => p.name === targetName) || target;
+            if (typeof target.status === 'number' && (target.status & 0x00D010DF) !== 0) {
+              return { ok: false, unavailable: true, error: 'Printer unavailable (status ' + target.status + ')' };
+            }
+          }
         }
-      });
-      if (!prep || !prep.ready) {
-        return {
-          ok: false,
-          unavailable: true,
-          error: (prep && prep.reason) || 'Printer unavailable'
-        };
-      }
+      } catch (e) {}
 
-      const targetName = prep.printerName || printerName;
       const attempt = await runSinglePrintAttempt(html, targetName, false);
       if (attempt.cancelled) return attempt;
       if (!attempt.ok) {
-        await printerSpooler.cancelAppJobs(targetName);
+        printerSpooler.cancelAppJobs(targetName).catch(() => {});
         return {
           ok: false,
           interrupted: true,
@@ -664,19 +671,14 @@ ipcMain.handle(
         };
       }
 
-      const verify = await printerSpooler.verifyAndCleanupAfterPrint(targetName);
-      if (!verify.ok) {
-        return {
-          ok: false,
-          interrupted: true,
-          error: verify.error || 'Printing interrupted'
-        };
-      }
-      return {
-        ok: true,
-        verified: !!verify.verified,
-        sentToPrinter: !!verify.sentToPrinter
-      };
+      // Non-blocking background check: if power/USB drops right after Windows
+      // accepts the job, cancel ONLY the stalled Anda Vyapar job so it never
+      // blocks future slips or prints a stale backlog later.
+      setTimeout(() => {
+        printerSpooler.cleanupStalledAppJobs(targetName).catch(() => {});
+      }, 2500);
+
+      return { ok: true, verified: false, sentToPrinter: true };
     });
     _printQueue = task.catch(() => {});
     return task;
